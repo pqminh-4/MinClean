@@ -118,8 +118,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .spacing(12);
 
     // Auto-Update Card (GitHub Releases + Ed25519 + BLAKE3)
-    let install_badge = if app.install_kind.is_nsis() {
-        "NSIS Installer"
+    let install_badge = if app.install_kind.is_all_users() {
+        "Native Setup · All Users"
+    } else if app.install_kind.is_nsis() {
+        "Native Setup · User"
     } else {
         "Portable .exe"
     };

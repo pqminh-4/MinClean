@@ -1,4 +1,4 @@
-# MinClean v0.3 — Studio Aurora (100% Pure Rust Native)
+# MinClean v0.4 — Studio Aurora (100% Pure Rust Native)
 
 **1-Second NTFS `$MFT` Disk Intelligence, System/GPU Cleaner & Developer Hygiene Suite for Windows** — rendered natively on the GPU with **Iced 0.14 (`wgpu` DirectX 12)**, **Zero WebView2**, **Zero Electron**, **Zero JavaScript**.
 
@@ -11,41 +11,42 @@
 - **Manifest-Verified Dev Hygiene**: Detects `node_modules`, `target/`, `.next`, `.nuxt`, `.svelte-kit`, `.angular`, `.astro`, `.venv`, `.mypy_cache`, `.ruff_cache`, `.dart_tool` (Flutter), `.NET` (`bin`/`obj` for `.csproj`/`.fsproj`/`.vbproj`), CMake builds, and Global Package Caches (`npm`, `yarn`, `bun`, `cargo`, `pip`, `uv`, `nuget`, `gradle`, `maven`, `go`, read-only telemetry for `pnpm`, `Docker WSL2`, `HuggingFace`, `Ollama`).
 - **4-Stage SIMD BLAKE3 Deduplicator**: Size + Early Inode Buckets → 4KB Head/Mid/Tail Pre-Hash → Full SIMD BLAKE3 (with live 4-stage progress) → Recycle Bin, Permanent Delete, or anti-TOCTOU crash-safe **NTFS Hardlink Merge**.
 - **Deep Uninstaller (Win32/MSI + Microsoft Store / MSIX)**: Parallel native RGBA icon extraction (`GetObjectW` + `hbmMask`), O(depth) real folder size lookup from `FileArena`, UAC-aware `ShellExecuteExW` native uninstallation + `Remove-AppxPackage` for Store apps, confidence-scored leftover scanner with shared-publisher protection, and collision-proof automatic `.reg` backup & UAC-safe restore.
+- **100% Pure-Rust Studio Aurora Installer & Uninstaller**: Custom Win32 + `tiny-skia` + `fontdue` frameless Windows 11 Split Hero installer (`minclean-setup`, Zero NSIS, Zero WebView) with Per-User (no UAC) & All-Users (`Program Files` on-demand UAC) scopes, Explorer context menu (`Scan with MinClean`), live disk space check, LZMA2 + BLAKE3 self-extracting payload, and a matching ~1 MB Studio Aurora Uninstaller.
 - **Bilingual VI / EN & Persistent Settings**: Instant Vietnamese / English switching, embedded `Inter` & `JetBrains Mono` fonts, auto-saved `%LOCALAPPDATA%\MinClean\settings.json`, and full Cleanup Audit Log.
 
 ## Download
 
 Grab the latest Windows x64 installer or portable executable from the [GitHub Releases](https://github.com/pqminh-4/MinClean/releases) page:
 
-- **Installer**: `MinClean_0.3.0_Native_x64-setup.exe`
+- **Installer**: `MinClean_0.4.0_Native_x64-setup.exe`
 - **Portable**: `MinClean.exe`
 - **Signed Manifest**: `latest.json` + `latest.json.sig` (Ed25519 + BLAKE3)
 
 ## Build & Run (Pure Rust)
 
 ```powershell
-# Run strict Clippy check & unit tests (32/32 tests)
+# Run strict Clippy check & unit tests (40/40 tests)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace -- --nocapture
 
 # Run in development mode
 cargo run -p minclean-native
 
-# Build optimized Windows Release binary (target/release/MinClean.exe)
-cargo build --release -p minclean-native
+# Build optimized Windows Release binaries (MinClean.exe, minclean-setup.exe, minclean-release.exe)
+cargo build --release -p minclean-native -p minclean-setup -p minclean-release
 
-# Build Windows NSIS Setup Installer
-& "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe" /DVERSION=0.3.0 installer\minclean.nsi
+# Pack 100% Pure-Rust Studio Aurora Windows Setup Installer (LZMA2 + BLAKE3)
+target\release\minclean-release.exe pack --version 0.4.0 --stub target\release\minclean-setup.exe --payload target\release\MinClean.exe --out target\release\bundle\MinClean_0.4.0_Native_x64-setup.exe
 
 # Sign a Release Locally (requires MINCLEAN_SIGNING_KEY env var)
-cargo run -p minclean-release -- sign --version 0.3.0 --installer target\release\bundle\MinClean_0.3.0_Native_x64-setup.exe --portable target\release\MinClean.exe --out-dir release_out
+target\release\minclean-release.exe sign --version 0.4.0 --installer target\release\bundle\MinClean_0.4.0_Native_x64-setup.exe --portable target\release\MinClean.exe --out-dir release_out
 ```
 
 ## Signed Auto-Update (GitHub Releases)
 
 MinClean automatically checks `pqminh-4/MinClean` GitHub Releases every 6 hours (toggleable in Settings):
 - **Cryptographic Verification**: `latest.json` is strictly verified with an embedded **Ed25519** public key (`verify_strict`), download URLs are restricted to HTTPS GitHub hosts, downgrades are blocked via `semver`, and streamed artifacts are verified with **BLAKE3** on-the-fly.
-- **Smart Hybrid Apply**: NSIS installations update silently via `/S /RELAUNCH` (updating Registry `DisplayVersion` & `Uninstall.exe`), while standalone Portable binaries perform a crash-safe atomic `.exe` → `.exe.old` swap and clean up `.old` on restart — preserving Administrator (MFT Turbo) elevation automatically.
+- **Smart Hybrid Apply**: Installed copies update silently via `/S /RELAUNCH` (supporting both Per-User HKCU and All-Users HKLM with automatic on-demand UAC), while standalone Portable binaries perform a crash-safe atomic `.exe` → `.exe.old` swap and clean up `.old` on restart — preserving Administrator (MFT Turbo) elevation automatically.
 - **Automated Releases**: Push a matching `vX.Y.Z` tag (with `MINCLEAN_SIGNING_KEY` configured in GitHub Secrets) to trigger `.github/workflows/release.yml`.
 
 

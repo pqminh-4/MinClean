@@ -6,13 +6,12 @@ use std::thread;
 use std::time::Duration;
 
 #[cfg(windows)]
-fn read_hkcu_install_dir() -> Option<PathBuf> {
+fn read_reg_install_dir(root: windows_sys::Win32::System::Registry::HKEY) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
-        REG_EXPAND_SZ, REG_SZ,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ,
     };
 
     let sub_w: Vec<u16> = std::ffi::OsStr::new("Software\\MinClean")
@@ -25,9 +24,7 @@ fn read_hkcu_install_dir() -> Option<PathBuf> {
         .collect();
 
     let mut hkey: HKEY = std::ptr::null_mut();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) }
-        != ERROR_SUCCESS
-    {
+    if unsafe { RegOpenKeyExW(root, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) } != ERROR_SUCCESS {
         return None;
     }
 
@@ -76,8 +73,23 @@ fn read_hkcu_install_dir() -> Option<PathBuf> {
     }
 }
 
+#[cfg(windows)]
+fn read_hkcu_install_dir() -> Option<PathBuf> {
+    read_reg_install_dir(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER)
+}
+
+#[cfg(windows)]
+fn read_hklm_install_dir() -> Option<PathBuf> {
+    read_reg_install_dir(windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE)
+}
+
 #[cfg(not(windows))]
 fn read_hkcu_install_dir() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+fn read_hklm_install_dir() -> Option<PathBuf> {
     None
 }
 
@@ -88,48 +100,140 @@ fn norm_dir(p: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-/// Detects whether MinClean is running as an NSIS-installed app or a standalone Portable `.exe`.
-pub fn detect_install_kind() -> InstallKind {
-    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("MinClean.exe"));
+fn classify_install_kind(
+    exe_path: PathBuf,
+    has_uninstaller: bool,
+    hkcu_dir: Option<PathBuf>,
+    hklm_dir: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    program_files: Option<PathBuf>,
+) -> InstallKind {
     let Some(exe_dir) = exe_path.parent() else {
         return InstallKind::Portable { exe_path };
     };
+    if !has_uninstaller {
+        return InstallKind::Portable { exe_path };
+    }
 
     let exe_dir_norm = norm_dir(exe_dir);
-    let has_uninstaller = exe_dir.join("Uninstall.exe").exists();
-
-    if has_uninstaller {
-        if let Some(reg_dir) = read_hkcu_install_dir() {
-            if norm_dir(&reg_dir) == exe_dir_norm {
-                return InstallKind::NsisInstalled {
-                    install_dir: exe_dir.to_path_buf(),
-                };
-            }
+    if let Some(reg_dir) = hklm_dir {
+        if norm_dir(&reg_dir) == exe_dir_norm {
+            return InstallKind::NsisInstalled {
+                install_dir: exe_dir.to_path_buf(),
+                all_users: true,
+            };
         }
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let default_dir = PathBuf::from(local).join("MinCleanApp");
-            if norm_dir(&default_dir) == exe_dir_norm {
-                return InstallKind::NsisInstalled {
-                    install_dir: exe_dir.to_path_buf(),
-                };
-            }
+    }
+    if let Some(reg_dir) = hkcu_dir {
+        if norm_dir(&reg_dir) == exe_dir_norm {
+            return InstallKind::NsisInstalled {
+                install_dir: exe_dir.to_path_buf(),
+                all_users: false,
+            };
+        }
+    }
+    if let Some(pf) = program_files {
+        let default_machine_dir = pf.join("MinClean");
+        if norm_dir(&default_machine_dir) == exe_dir_norm {
+            return InstallKind::NsisInstalled {
+                install_dir: exe_dir.to_path_buf(),
+                all_users: true,
+            };
+        }
+    }
+    if let Some(local) = local_app_data {
+        let default_user_dir = local.join("MinCleanApp");
+        if norm_dir(&default_user_dir) == exe_dir_norm {
+            return InstallKind::NsisInstalled {
+                install_dir: exe_dir.to_path_buf(),
+                all_users: false,
+            };
         }
     }
 
     InstallKind::Portable { exe_path }
 }
 
-/// Launches the verified NSIS installer in silent auto-update mode (`/S /RELAUNCH`).
-/// Child process automatically inherits Administrator elevation token when running as Admin!
-pub fn apply_nsis_update(installer_path: &Path) -> Result<(), String> {
+/// Detects whether MinClean is running as an installed app (Per-User HKCU or All-Users HKLM)
+/// or as a standalone Portable `.exe`.
+pub fn detect_install_kind() -> InstallKind {
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("MinClean.exe"));
+    let has_uninstaller = exe_path
+        .parent()
+        .map(|d| d.join("Uninstall.exe").exists())
+        .unwrap_or(false);
+
+    classify_install_kind(
+        exe_path,
+        has_uninstaller,
+        read_hkcu_install_dir(),
+        read_hklm_install_dir(),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("ProgramFiles").map(PathBuf::from),
+    )
+}
+
+#[cfg(windows)]
+fn spawn_elevated_silent_installer(installer_path: &Path, args: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let verb: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = installer_path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let params: Vec<u16> = OsStr::new(args).encode_wide().chain(Some(0)).collect();
+
+    let h = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_HIDE,
+        )
+    };
+    if (h as usize) <= 32 {
+        return Err(format!(
+            "Administrator elevation was cancelled or failed (code {})",
+            h as usize
+        ));
+    }
+    Ok(())
+}
+
+/// Launches the verified installer in silent auto-update mode (`/S /RELAUNCH`).
+/// For All-Users (`Program Files`) installs when running non-elevated, triggers UAC `runas` once.
+/// When already running as Admin (MFT Turbo), the child process inherits elevation automatically.
+pub fn apply_nsis_update_for_scope(installer_path: &Path, all_users: bool) -> Result<(), String> {
     if !installer_path.exists() {
         return Err("Verified installer file not found".to_string());
     }
-    Command::new(installer_path)
-        .args(["/S", "/RELAUNCH"])
-        .spawn()
-        .map_err(|e| format!("Failed launching NSIS updater: {e}"))?;
+    #[cfg(windows)]
+    if all_users && !crate::platform::is_elevated() {
+        return spawn_elevated_silent_installer(installer_path, "/S /RELAUNCH /ALLUSERS");
+    }
+
+    let mut cmd = Command::new(installer_path);
+    cmd.args(["/S", "/RELAUNCH"]);
+    if all_users {
+        cmd.arg("/ALLUSERS");
+    } else {
+        cmd.arg("/CURRENTUSER");
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed launching installer updater: {e}"))?;
     Ok(())
+}
+
+/// Backwards-compatible wrapper launching Per-User silent installer update.
+pub fn apply_nsis_update(installer_path: &Path) -> Result<(), String> {
+    apply_nsis_update_for_scope(installer_path, false)
 }
 
 /// Performs a crash-safe Windows atomic rename-swap on a Portable executable:
@@ -196,7 +300,9 @@ pub fn apply_portable_update(verified_exe: &Path) -> Result<(), String> {
 /// Dispatches Smart Hybrid update installation according to detected `InstallKind`.
 pub fn apply_verified_update(kind: &InstallKind, verified_path: &Path) -> Result<(), String> {
     match kind {
-        InstallKind::NsisInstalled { .. } => apply_nsis_update(verified_path),
+        InstallKind::NsisInstalled { all_users, .. } => {
+            apply_nsis_update_for_scope(verified_path, *all_users)
+        }
         InstallKind::Portable { .. } => apply_portable_update(verified_path),
     }
 }
@@ -253,5 +359,55 @@ mod tests {
         let old = tmp.path().join("MinClean.exe.old");
         assert!(old.exists());
         assert_eq!(fs::read(&old).unwrap(), b"OLD_BINARY_V020");
+    }
+
+    #[test]
+    fn classifies_hkcu_hklm_and_portable_installs() {
+        let all_users = classify_install_kind(
+            PathBuf::from(r"C:\Program Files\MinClean\MinClean.exe"),
+            true,
+            None,
+            Some(PathBuf::from(r"C:\Program Files\MinClean")),
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local")),
+            Some(PathBuf::from(r"C:\Program Files")),
+        );
+        assert_eq!(
+            all_users,
+            InstallKind::NsisInstalled {
+                install_dir: PathBuf::from(r"C:\Program Files\MinClean"),
+                all_users: true,
+            }
+        );
+
+        let per_user = classify_install_kind(
+            PathBuf::from(r"C:\Users\dev\AppData\Local\MinCleanApp\MinClean.exe"),
+            true,
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local\MinCleanApp")),
+            None,
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local")),
+            Some(PathBuf::from(r"C:\Program Files")),
+        );
+        assert_eq!(
+            per_user,
+            InstallKind::NsisInstalled {
+                install_dir: PathBuf::from(r"C:\Users\dev\AppData\Local\MinCleanApp"),
+                all_users: false,
+            }
+        );
+
+        let portable = classify_install_kind(
+            PathBuf::from(r"D:\Tools\MinClean.exe"),
+            false,
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local\MinCleanApp")),
+            Some(PathBuf::from(r"C:\Program Files\MinClean")),
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local")),
+            Some(PathBuf::from(r"C:\Program Files")),
+        );
+        assert_eq!(
+            portable,
+            InstallKind::Portable {
+                exe_path: PathBuf::from(r"D:\Tools\MinClean.exe"),
+            }
+        );
     }
 }

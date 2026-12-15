@@ -16,8 +16,10 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     let info = app.update_available.as_ref()?;
     let l = app.lang;
 
-    let mode_label = if info.install_kind.is_nsis() {
-        "NSIS Silent Update"
+    let mode_label = if info.install_kind.is_all_users() {
+        "Silent Setup (All Users)"
+    } else if info.install_kind.is_nsis() {
+        "Silent Setup Update"
     } else {
         "Portable Atomic Swap"
     };

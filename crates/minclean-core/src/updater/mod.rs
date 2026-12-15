@@ -40,13 +40,22 @@ pub struct UpdateManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallKind {
-    NsisInstalled { install_dir: PathBuf },
-    Portable { exe_path: PathBuf },
+    NsisInstalled {
+        install_dir: PathBuf,
+        all_users: bool,
+    },
+    Portable {
+        exe_path: PathBuf,
+    },
 }
 
 impl InstallKind {
     pub fn is_nsis(&self) -> bool {
         matches!(self, Self::NsisInstalled { .. })
+    }
+
+    pub fn is_all_users(&self) -> bool {
+        matches!(self, Self::NsisInstalled { all_users: true, .. })
     }
 }
 

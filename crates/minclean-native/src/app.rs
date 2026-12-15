@@ -384,7 +384,7 @@ impl MinCleanApp {
             let mut target = None;
             while let Some(a) = args.next() {
                 if a == "--scan" {
-                    target = args.next();
+                    target = args.next().and_then(|raw| normalize_cli_scan_path(&raw));
                     break;
                 }
             }
@@ -3175,3 +3175,34 @@ fn apply_windows11_dwm_chrome(window: &dyn window::Window) {
 
 #[cfg(not(windows))]
 fn apply_windows11_dwm_chrome(_window: &dyn window::Window) {}
+
+/// Normalizes paths passed via `--scan`, including Windows Explorer context-menu quirks
+/// where `"C:\"` expands to `C:"` because `\"` escapes the closing quote in argv parsing.
+fn normalize_cli_scan_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('/', "\\");
+    if normalized.len() == 2 && normalized.as_bytes()[1] == b':' {
+        Some(format!("{normalized}\\"))
+    } else {
+        Some(normalized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_explorer_context_menu_scan_paths() {
+        assert_eq!(normalize_cli_scan_path(r#"C:""#).as_deref(), Some(r"C:\"));
+        assert_eq!(normalize_cli_scan_path("D:").as_deref(), Some(r"D:\"));
+        assert_eq!(
+            normalize_cli_scan_path(r#""D:\My Projects\App""#).as_deref(),
+            Some(r"D:\My Projects\App")
+        );
+        assert_eq!(normalize_cli_scan_path("   "), None);
+    }
+}

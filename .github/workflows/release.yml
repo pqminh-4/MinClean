@@ -46,26 +46,19 @@ jobs:
       - name: Run full Rust workspace tests
         run: cargo test --workspace -- --nocapture
 
-      - name: Build MinClean Native & Release Signer (Release)
-        run: cargo build --release -p minclean-native -p minclean-release
+      - name: Build MinClean Native, Studio Aurora Setup & Release Packer (Release)
+        run: cargo build --release -p minclean-native -p minclean-setup -p minclean-release
 
-      - name: Ensure NSIS is available and build Windows installer
+      - name: Pack Pure-Rust Studio Aurora SFX Installer (LZMA2 + BLAKE3)
         shell: pwsh
         run: |
-          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
-          if (-not $makensis) {
-            $defaultPath = "C:\Program Files (x86)\NSIS\makensis.exe"
-            if (Test-Path $defaultPath) {
-              $makensis = $defaultPath
-            } else {
-              choco install nsis -y
-              $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
-            }
-          } else {
-            $makensis = $makensis.Source
-          }
-          & $makensis "/DVERSION=${{ steps.ver.outputs.version }}" "installer\minclean.nsi"
-          if ($LASTEXITCODE -ne 0) { throw "NSIS packaging failed" }
+          $ver = "${{ steps.ver.outputs.version }}"
+          & "target\release\minclean-release.exe" pack `
+            --version "$ver" `
+            --stub "target\release\minclean-setup.exe" `
+            --payload "target\release\MinClean.exe" `
+            --out "target\release\bundle\MinClean_${ver}_Native_x64-setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Pure-Rust SFX installer packaging failed" }
 
       - name: Sign release manifest (Ed25519 + BLAKE3) and cross-verify against embedded public key
         shell: pwsh

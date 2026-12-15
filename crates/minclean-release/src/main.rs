@@ -3,8 +3,11 @@ use chrono::Utc;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+
+const SFX_MAGIC: &[u8; 8] = b"MCSFX001";
+const SFX_TRAILER_LEN: usize = 88;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,15 +290,157 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_pack(args: &[String]) -> Result<(), String> {
+    let mut version: Option<String> = None;
+    let mut stub_path: Option<PathBuf> = None;
+    let mut payload_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut preset: u32 = 6;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next = || {
+            args.get(i + 1)
+                .cloned()
+                .ok_or_else(|| format!("Missing value for {flag}"))
+        };
+        match flag {
+            "--version" => version = Some(next()?),
+            "--stub" => stub_path = Some(PathBuf::from(next()?)),
+            "--payload" => payload_path = Some(PathBuf::from(next()?)),
+            "--out" => out_path = Some(PathBuf::from(next()?)),
+            "--preset" => {
+                preset = next()?
+                    .parse::<u32>()
+                    .map_err(|_| "Invalid --preset integer (0..=9)".to_string())?
+                    .min(9);
+            }
+            _ => return Err(format!("Unknown argument: {flag}")),
+        }
+        i += 2;
+    }
+
+    let ver_str = version.ok_or("Missing --version")?;
+    let clean_ver = ver_str.trim().trim_start_matches('v').to_string();
+    semver::Version::parse(&clean_ver).map_err(|e| format!("Invalid SemVer '{clean_ver}': {e}"))?;
+    if clean_ver.len() > 23 {
+        return Err("Version string exceeds 23-byte SFX trailer limit".to_string());
+    }
+
+    let stub = stub_path.ok_or("Missing --stub")?;
+    let payload = payload_path.ok_or("Missing --payload")?;
+    let out = out_path.ok_or("Missing --out")?;
+
+    let stub_bytes =
+        fs::read(&stub).map_err(|e| format!("Failed reading stub {}: {e}", stub.display()))?;
+    if stub_bytes.len() >= SFX_TRAILER_LEN
+        && &stub_bytes[stub_bytes.len() - SFX_TRAILER_LEN..stub_bytes.len() - SFX_TRAILER_LEN + 8]
+            == SFX_MAGIC
+    {
+        return Err("Stub already contains an MCSFX001 trailer; pass a clean minclean-setup.exe".to_string());
+    }
+
+    let mut payload_file = File::open(&payload)
+        .map_err(|e| format!("Failed opening payload {}: {e}", payload.display()))?;
+    let uncompressed_size = payload_file
+        .metadata()
+        .map_err(|e| format!("Failed stat payload: {e}"))?
+        .len();
+
+    let mut hasher = blake3::Hasher::new();
+    let mut compressed = Vec::with_capacity((uncompressed_size as usize) / 3);
+    {
+        let opts = lzma_rust2::Lzma2Options {
+            lzma_options: lzma_rust2::LzmaOptions::with_preset(preset),
+            ..Default::default()
+        };
+        let mut writer = lzma_rust2::Lzma2Writer::new(&mut compressed, opts);
+        let mut reader = BufReader::with_capacity(256 * 1024, &mut payload_file);
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Payload read error: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            writer
+                .write_all(&buf[..n])
+                .map_err(|e| format!("LZMA2 compression error: {e}"))?;
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("LZMA2 finish error: {e}"))?;
+    }
+    let payload_hash = *hasher.finalize().as_bytes();
+    let payload_offset = stub_bytes.len() as u64;
+    let compressed_size = compressed.len() as u64;
+
+    let mut trailer = [0u8; SFX_TRAILER_LEN];
+    trailer[0..8].copy_from_slice(SFX_MAGIC);
+    trailer[8..16].copy_from_slice(&payload_offset.to_le_bytes());
+    trailer[16..24].copy_from_slice(&compressed_size.to_le_bytes());
+    trailer[24..32].copy_from_slice(&uncompressed_size.to_le_bytes());
+    trailer[32..64].copy_from_slice(&payload_hash);
+    trailer[64] = clean_ver.len() as u8;
+    trailer[65..65 + clean_ver.len()].copy_from_slice(clean_ver.as_bytes());
+
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating output dir: {e}"))?;
+    }
+    let out_file =
+        File::create(&out).map_err(|e| format!("Failed creating {}: {e}", out.display()))?;
+    let mut bw = BufWriter::with_capacity(256 * 1024, out_file);
+    bw.write_all(&stub_bytes)
+        .map_err(|e| format!("Write stub error: {e}"))?;
+    bw.write_all(&compressed)
+        .map_err(|e| format!("Write compressed payload error: {e}"))?;
+    bw.write_all(&trailer)
+        .map_err(|e| format!("Write SFX trailer error: {e}"))?;
+    bw.flush().map_err(|e| format!("Flush error: {e}"))?;
+
+    let total_size = payload_offset + compressed_size + SFX_TRAILER_LEN as u64;
+    let ratio = if uncompressed_size > 0 {
+        (compressed_size as f64 / uncompressed_size as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    println!("Packed Studio Aurora SFX Installer v{clean_ver}:");
+    println!("  output:     {}", out.display());
+    println!(
+        "  stub:       {:.2} MB ({} B)",
+        payload_offset as f64 / 1_048_576.0,
+        payload_offset
+    );
+    println!(
+        "  payload:    {:.2} MB -> {:.2} MB ({:.1}% LZMA2)",
+        uncompressed_size as f64 / 1_048_576.0,
+        compressed_size as f64 / 1_048_576.0,
+        ratio
+    );
+    println!(
+        "  total:      {:.2} MB ({} B)",
+        total_size as f64 / 1_048_576.0,
+        total_size
+    );
+    println!("  blake3:     {}", to_hex(&payload_hash));
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(|s| s.as_str()) {
         Some("keygen") => cmd_keygen(&args[1..]),
+        Some("pack") => cmd_pack(&args[1..]),
         Some("sign") => cmd_sign(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
         _ => {
             eprintln!("Usage:");
             eprintln!("  minclean-release keygen [--out-secret <path>]");
+            eprintln!("  minclean-release pack --version <ver> --stub <minclean-setup.exe> --payload <MinClean.exe> --out <setup.exe> [--preset 0..9]");
             eprintln!("  minclean-release sign --version <ver> --installer <exe> --portable <exe> [--notes-vi <file>] [--notes-en <file>] [--repo <owner/repo>] [--out-dir <dir>]");
             eprintln!("  minclean-release verify --manifest <latest.json> --signature <latest.json.sig> --pubkey <hex>");
             std::process::exit(2);
