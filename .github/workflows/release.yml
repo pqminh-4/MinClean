@@ -1,0 +1,118 @@
+name: Release MinClean (Signed Auto-Update)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.3.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve and validate release version
+        id: ver
+        shell: pwsh
+        run: |
+          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $version = $rawTag.TrimStart("v")
+          Write-Host "Release tag: $rawTag | Version: $version"
+
+          $cargoToml = Get-Content -Raw "Cargo.toml"
+          if ($cargoToml -notmatch ('version\s*=\s*"' + [regex]::Escape($version) + '"')) {
+            throw "Cargo.toml workspace version does not match tag $rawTag! Update Cargo.toml version to $version first."
+          }
+
+          "tag=$rawTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run full Rust workspace tests
+        run: cargo test --workspace -- --nocapture
+
+      - name: Build MinClean Native & Release Signer (Release)
+        run: cargo build --release -p minclean-native -p minclean-release
+
+      - name: Ensure NSIS is available and build Windows installer
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            $defaultPath = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $defaultPath) {
+              $makensis = $defaultPath
+            } else {
+              choco install nsis -y
+              $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+            }
+          } else {
+            $makensis = $makensis.Source
+          }
+          & $makensis "/DVERSION=${{ steps.ver.outputs.version }}" "installer\minclean.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS packaging failed" }
+
+      - name: Sign release manifest (Ed25519 + BLAKE3) and cross-verify against embedded public key
+        shell: pwsh
+        env:
+          MINCLEAN_SIGNING_KEY: ${{ secrets.MINCLEAN_SIGNING_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:MINCLEAN_SIGNING_KEY)) {
+            throw "GitHub Secret MINCLEAN_SIGNING_KEY is missing! Add your Ed25519 private key in Repository Settings -> Secrets -> Actions."
+          }
+
+          $ver = "${{ steps.ver.outputs.version }}"
+          $installer = "target\release\bundle\MinClean_${ver}_Native_x64-setup.exe"
+          $portable = "target\release\MinClean.exe"
+          New-Item -ItemType Directory -Force -Path "release_out" | Out-Null
+
+          & "target\release\minclean-release.exe" sign `
+            --version "$ver" `
+            --installer "$installer" `
+            --portable "$portable" `
+            --repo "${{ github.repository }}" `
+            --out-dir "release_out"
+          if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
+
+          # Cross-check signature directly against EMBEDDED_PUBLIC_KEY_HEX in minclean-core!
+          $verifyRs = Get-Content -Raw "crates\minclean-core\src\updater\verify.rs"
+          if ($verifyRs -match 'EMBEDDED_PUBLIC_KEY_HEX:\s*&str\s*=\s*"([0-9a-fA-F]{64})"') {
+            $embeddedPub = $Matches[1]
+          } else {
+            throw "Could not extract EMBEDDED_PUBLIC_KEY_HEX from verify.rs"
+          }
+
+          & "target\release\minclean-release.exe" verify `
+            --manifest "release_out\latest.json" `
+            --signature "release_out\latest.json.sig" `
+            --pubkey "$embeddedPub"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Cross-verification FAILED: MINCLEAN_SIGNING_KEY does not match EMBEDDED_PUBLIC_KEY_HEX!"
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: MinClean ${{ steps.ver.outputs.tag }} (Studio Aurora Native)
+          generate_release_notes: true
+          files: |
+            target/release/MinClean.exe
+            target/release/bundle/MinClean_${{ steps.ver.outputs.version }}_Native_x64-setup.exe
+            release_out/latest.json
+            release_out/latest.json.sig

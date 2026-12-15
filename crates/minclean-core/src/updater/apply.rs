@@ -1,0 +1,257 @@
+use super::{updates_cache_dir, InstallKind};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+#[cfg(windows)]
+fn read_hkcu_install_dir() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        REG_EXPAND_SZ, REG_SZ,
+    };
+
+    let sub_w: Vec<u16> = std::ffi::OsStr::new("Software\\MinClean")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let val_w: Vec<u16> = std::ffi::OsStr::new("InstallDir")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    let mut hkey: HKEY = std::ptr::null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) }
+        != ERROR_SUCCESS
+    {
+        return None;
+    }
+
+    let mut val_type: u32 = 0;
+    let mut byte_len: u32 = 0;
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null(),
+            &mut val_type,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        )
+    };
+    if ok != ERROR_SUCCESS || byte_len == 0 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ) {
+        unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let ok2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null(),
+            &mut val_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if ok2 != ERROR_SUCCESS {
+        return None;
+    }
+
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = OsString::from_wide(&buf[..len])
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
+#[cfg(not(windows))]
+fn read_hkcu_install_dir() -> Option<PathBuf> {
+    None
+}
+
+fn norm_dir(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Detects whether MinClean is running as an NSIS-installed app or a standalone Portable `.exe`.
+pub fn detect_install_kind() -> InstallKind {
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("MinClean.exe"));
+    let Some(exe_dir) = exe_path.parent() else {
+        return InstallKind::Portable { exe_path };
+    };
+
+    let exe_dir_norm = norm_dir(exe_dir);
+    let has_uninstaller = exe_dir.join("Uninstall.exe").exists();
+
+    if has_uninstaller {
+        if let Some(reg_dir) = read_hkcu_install_dir() {
+            if norm_dir(&reg_dir) == exe_dir_norm {
+                return InstallKind::NsisInstalled {
+                    install_dir: exe_dir.to_path_buf(),
+                };
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let default_dir = PathBuf::from(local).join("MinCleanApp");
+            if norm_dir(&default_dir) == exe_dir_norm {
+                return InstallKind::NsisInstalled {
+                    install_dir: exe_dir.to_path_buf(),
+                };
+            }
+        }
+    }
+
+    InstallKind::Portable { exe_path }
+}
+
+/// Launches the verified NSIS installer in silent auto-update mode (`/S /RELAUNCH`).
+/// Child process automatically inherits Administrator elevation token when running as Admin!
+pub fn apply_nsis_update(installer_path: &Path) -> Result<(), String> {
+    if !installer_path.exists() {
+        return Err("Verified installer file not found".to_string());
+    }
+    Command::new(installer_path)
+        .args(["/S", "/RELAUNCH"])
+        .spawn()
+        .map_err(|e| format!("Failed launching NSIS updater: {e}"))?;
+    Ok(())
+}
+
+/// Performs a crash-safe Windows atomic rename-swap on a Portable executable:
+/// 1. Copies `verified_exe` to `<dir>\<name>.new` (handles cross-volume staging safely)
+/// 2. Renames running `current_exe` -> `<dir>\<name>.old` (valid on Windows for running .exe!)
+/// 3. Renames `<dir>\<name>.new` -> `current_exe` (rolls back `.old` -> `current_exe` on failure!)
+pub fn swap_portable_binary(verified_exe: &Path, current_exe: &Path) -> Result<(), String> {
+    if !verified_exe.exists() {
+        return Err("Verified update executable not found".to_string());
+    }
+    let parent = current_exe
+        .parent()
+        .ok_or_else(|| "Current executable has no parent directory".to_string())?;
+    let fname = current_exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid current executable filename".to_string())?;
+
+    let staged_new = parent.join(format!("{fname}.new"));
+    let backup_old = parent.join(format!("{fname}.old"));
+
+    let _ = fs::remove_file(&staged_new);
+    let _ = fs::remove_file(&backup_old);
+
+    fs::copy(verified_exe, &staged_new).map_err(|e| {
+        format!(
+            "Cannot write update next to {} (folder may require Administrator rights): {e}",
+            current_exe.display()
+        )
+    })?;
+
+    if let Err(e) = fs::rename(current_exe, &backup_old) {
+        let _ = fs::remove_file(&staged_new);
+        return Err(format!(
+            "Failed preparing portable binary swap: {e}"
+        ));
+    }
+
+    if let Err(e) = fs::rename(&staged_new, current_exe) {
+        // Atomic rollback so original binary is NEVER lost!
+        let _ = fs::rename(&backup_old, current_exe);
+        let _ = fs::remove_file(&staged_new);
+        return Err(format!(
+            "Failed finalizing portable update (rolled back safely): {e}"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Swaps the portable binary in place and spawns the newly updated `MinClean.exe`
+/// (inheriting the current Administrator token if elevated).
+pub fn apply_portable_update(verified_exe: &Path) -> Result<(), String> {
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate running executable: {e}"))?;
+    swap_portable_binary(verified_exe, &current_exe)?;
+
+    Command::new(&current_exe)
+        .spawn()
+        .map_err(|e| format!("Updated binary swapped, but relaunch failed: {e}"))?;
+    Ok(())
+}
+
+/// Dispatches Smart Hybrid update installation according to detected `InstallKind`.
+pub fn apply_verified_update(kind: &InstallKind, verified_path: &Path) -> Result<(), String> {
+    match kind {
+        InstallKind::NsisInstalled { .. } => apply_nsis_update(verified_path),
+        InstallKind::Portable { .. } => apply_portable_update(verified_path),
+    }
+}
+
+/// Silently removes leftover `<exe>.old` after a Portable swap and cleans cached update files
+/// from `%LOCALAPPDATA%\MinClean\updates\`. Safe to call on a background thread at startup.
+pub fn cleanup_stale_update_artifacts() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let (Some(parent), Some(fname)) = (exe.parent(), exe.file_name().and_then(|s| s.to_str()))
+        {
+            let old = parent.join(format!("{fname}.old"));
+            if old.exists() {
+                // Retry briefly in case the previous process is still tearing down
+                for _ in 0..8 {
+                    if fs::remove_file(&old).is_ok() || !old.exists() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+            }
+            let leftover_new = parent.join(format!("{fname}.new"));
+            if leftover_new.exists() {
+                let _ = fs::remove_file(&leftover_new);
+            }
+        }
+    }
+
+    let cache_dir = updates_cache_dir();
+    if let Ok(rd) = fs::read_dir(cache_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_atomic_swap_replaces_binary_and_preserves_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cur = tmp.path().join("MinClean.exe");
+        let staged = tmp.path().join("verified_v0.3.0.exe");
+        fs::write(&cur, b"OLD_BINARY_V020").unwrap();
+        fs::write(&staged, b"NEW_BINARY_V030").unwrap();
+
+        swap_portable_binary(&staged, &cur).unwrap();
+
+        assert_eq!(fs::read(&cur).unwrap(), b"NEW_BINARY_V030");
+        let old = tmp.path().join("MinClean.exe.old");
+        assert!(old.exists());
+        assert_eq!(fs::read(&old).unwrap(), b"OLD_BINARY_V020");
+    }
+}

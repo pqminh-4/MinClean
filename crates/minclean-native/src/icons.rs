@@ -26,6 +26,8 @@ const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const SVG_MINIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>"##;
 const SVG_MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>"##;
 const SVG_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>"##;
+const SVG_UPDATE_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>"##;
+const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"##;
 const SVG_BRAND_ORB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2EC9FA"/><stop offset="50%" stop-color="#1DDA9F"/><stop offset="100%" stop-color="#8B70FA"/></linearGradient></defs><circle cx="16" cy="16" r="13" fill="url(#g)" opacity="0.22"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="url(#g)" stroke-width="3.2" stroke-dasharray="48 16"/><circle cx="16" cy="16" r="3.2" fill="#F3F5FA"/></svg>"##;
 
 pub fn drive(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_DRIVE, size, color) }
@@ -46,6 +48,8 @@ pub fn check(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_CHE
 pub fn minimize(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_MINIMIZE, size, color) }
 pub fn maximize(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_MAXIMIZE, size, color) }
 pub fn close(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_CLOSE, size, color) }
+pub fn update_up(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_UPDATE_UP, size, color) }
+pub fn download(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_DOWNLOAD, size, color) }
 
 pub fn brand_orb(size: f32) -> svg::Svg<'static> {
     svg(svg::Handle::from_memory(SVG_BRAND_ORB))

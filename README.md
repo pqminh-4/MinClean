@@ -1,4 +1,4 @@
-# MinClean v0.2 — Studio Aurora (100% Pure Rust Native)
+# MinClean v0.3 — Studio Aurora (100% Pure Rust Native)
 
 **1-Second NTFS `$MFT` Disk Intelligence, System/GPU Cleaner & Developer Hygiene Suite for Windows** — rendered natively on the GPU with **Iced 0.14 (`wgpu` DirectX 12)**, **Zero WebView2**, **Zero Electron**, **Zero JavaScript**.
 
@@ -17,14 +17,14 @@
 
 Grab the latest Windows x64 installer or portable executable from the [GitHub Releases](https://github.com/pqminh-4/MinClean/releases) page:
 
-- **Installer**: `MinClean_0.2.0_Native_x64-setup.exe`
-- **Portable**: `MinClean_0.2.0_Native_x64-portable.exe`
-- **Checksums**: `SHA256SUMS.txt`
+- **Installer**: `MinClean_0.3.0_Native_x64-setup.exe`
+- **Portable**: `MinClean.exe`
+- **Signed Manifest**: `latest.json` + `latest.json.sig` (Ed25519 + BLAKE3)
 
 ## Build & Run (Pure Rust)
 
 ```powershell
-# Run strict Clippy check & unit tests (26/26 tests)
+# Run strict Clippy check & unit tests (32/32 tests)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace -- --nocapture
 
@@ -35,8 +35,19 @@ cargo run -p minclean-native
 cargo build --release -p minclean-native
 
 # Build Windows NSIS Setup Installer
-& "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe" installer\minclean.nsi
+& "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe" /DVERSION=0.3.0 installer\minclean.nsi
+
+# Sign a Release Locally (requires MINCLEAN_SIGNING_KEY env var)
+cargo run -p minclean-release -- sign --version 0.3.0 --installer target\release\bundle\MinClean_0.3.0_Native_x64-setup.exe --portable target\release\MinClean.exe --out-dir release_out
 ```
+
+## Signed Auto-Update (GitHub Releases)
+
+MinClean automatically checks `pqminh-4/MinClean` GitHub Releases every 6 hours (toggleable in Settings):
+- **Cryptographic Verification**: `latest.json` is strictly verified with an embedded **Ed25519** public key (`verify_strict`), download URLs are restricted to HTTPS GitHub hosts, downgrades are blocked via `semver`, and streamed artifacts are verified with **BLAKE3** on-the-fly.
+- **Smart Hybrid Apply**: NSIS installations update silently via `/S /RELAUNCH` (updating Registry `DisplayVersion` & `Uninstall.exe`), while standalone Portable binaries perform a crash-safe atomic `.exe` → `.exe.old` swap and clean up `.old` on restart — preserving Administrator (MFT Turbo) elevation automatically.
+- **Automated Releases**: Push a matching `vX.Y.Z` tag (with `MINCLEAN_SIGNING_KEY` configured in GitHub Secrets) to trigger `.github/workflows/release.yml`.
+
 
 ## License
 

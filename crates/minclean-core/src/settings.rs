@@ -25,6 +25,12 @@ pub struct AppSettings {
     pub dev_permanent: bool,
     #[serde(default)]
     pub custom_exclusions: Vec<String>,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub last_update_check_ts: i64,
+    #[serde(default)]
+    pub skipped_version: Option<String>,
 }
 
 fn default_lang() -> String {
@@ -43,6 +49,10 @@ fn default_dev_permanent() -> bool {
     true
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -55,6 +65,9 @@ impl Default for AppSettings {
             cleaner_permanent: false,
             dev_permanent: default_dev_permanent(),
             custom_exclusions: Vec::new(),
+            auto_check_updates: default_auto_check_updates(),
+            last_update_check_ts: 0,
+            skipped_version: None,
         }
     }
 }
@@ -114,10 +127,21 @@ mod tests {
             cleaner_permanent: true,
             dev_permanent: false,
             custom_exclusions: vec!["D:\\Vault".into()],
+            auto_check_updates: false,
+            last_update_check_ts: 1_750_000_000,
+            skipped_version: Some("0.3.0".into()),
         };
         save_settings_to(&file, &original).unwrap();
         let loaded = load_settings_from(&file);
         assert_eq!(loaded, original);
+
+        // Verify legacy settings.json without updater fields deserializes cleanly with defaults
+        fs::write(&file, r#"{"lang":"vi","useLogical":true}"#).unwrap();
+        let legacy = load_settings_from(&file);
+        assert!(legacy.auto_check_updates);
+        assert_eq!(legacy.last_update_check_ts, 0);
+        assert_eq!(legacy.skipped_version, None);
+
         // Clean up global exclusion after test
         safety::set_custom_exclusions(&[]);
     }

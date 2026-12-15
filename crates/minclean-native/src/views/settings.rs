@@ -6,7 +6,7 @@ use crate::theme::{
     INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Color, Element, Length};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
@@ -116,6 +116,146 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .style(theme::aurora_card_style),
     ]
     .spacing(12);
+
+    // Auto-Update Card (GitHub Releases + Ed25519 + BLAKE3)
+    let install_badge = if app.install_kind.is_nsis() {
+        "NSIS Installer"
+    } else {
+        "Portable .exe"
+    };
+    let last_check_str = if app.last_update_check_ts > 0 {
+        crate::i18n::format_unix_local(app.last_update_check_ts)
+    } else {
+        l.t("Chưa kiểm tra", "Never checked").to_string()
+    };
+
+    let mut update_actions = row![
+        button(
+            text(if app.auto_check_updates {
+                l.t("Tự kiểm tra mỗi 6 giờ: BẬT", "Auto-check every 6h: ON")
+            } else {
+                l.t("Tự kiểm tra mỗi 6 giờ: TẮT", "Auto-check every 6h: OFF")
+            })
+            .size(11.5)
+            .font(INTER_MEDIUM)
+        )
+        .padding([6, 12])
+        .style(theme::drive_pill_btn(app.auto_check_updates))
+        .on_press(Message::ToggleAutoCheckUpdates),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if let Some(ref skipped) = app.skipped_version {
+        update_actions = update_actions.push(
+            button(
+                text(format!(
+                    "{} v{skipped} ×",
+                    l.t("Đã bỏ qua", "Skipped")
+                ))
+                .size(11)
+                .font(MONO_MEDIUM)
+            )
+            .padding([6, 10])
+            .style(theme::accent_soft_btn(AURORA_AMBER))
+            .on_press(Message::ClearSkippedVersion),
+        );
+    }
+
+    if let Some(ref avail) = app.update_available {
+        update_actions = update_actions.push(
+            button(
+                row![
+                    icons::update_up(14.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                    text(format!(
+                        "{} v{}",
+                        l.t("Cập nhật lên", "Update to"),
+                        avail.version
+                    ))
+                    .size(12)
+                    .font(INTER_BOLD),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+            )
+            .padding([7, 15])
+            .style(theme::aurora_cta_btn)
+            .on_press(Message::OpenUpdateModal),
+        );
+    }
+
+    update_actions = update_actions.push(
+        button(
+            row![
+                icons::refresh(13.0, AURORA_CYAN),
+                text(if app.update_checking {
+                    l.t("Đang kiểm tra...", "Checking...")
+                } else {
+                    l.t("Kiểm tra cập nhật ngay", "Check for Updates")
+                })
+                .size(12)
+                .font(INTER_MEDIUM),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        )
+        .padding([7, 14])
+        .style(theme::ghost_pill_btn)
+        .on_press_maybe((!app.update_checking && !app.update_downloading).then_some(Message::CheckForUpdates(true))),
+    );
+
+    let update_card = container(
+        column![
+            row![
+                icons::update_up(16.0, AURORA_CYAN),
+                text(l.t("Cập nhật Phần mềm (Auto-Update)", "Software Updates (Auto-Update)"))
+                    .size(13.5)
+                    .font(INTER_SEMIBOLD)
+                    .color(TEXT_PRIMARY),
+                container(
+                    text(format!("v{} · {install_badge}", env!("CARGO_PKG_VERSION")))
+                        .size(10.5)
+                        .font(MONO_MEDIUM)
+                        .color(AURORA_CYAN)
+                )
+                .padding([2, 8])
+                .style(theme::pill_badge_style(AURORA_CYAN)),
+                container(
+                    text("Ed25519 + BLAKE3")
+                        .size(10)
+                        .font(MONO_MEDIUM)
+                        .color(AURORA_EMERALD)
+                )
+                .padding([2, 8])
+                .style(theme::pill_badge_style(AURORA_EMERALD)),
+                space::horizontal(),
+                text(format!(
+                    "{}: {last_check_str}",
+                    l.t("Kiểm tra gần nhất", "Last checked")
+                ))
+                .size(11)
+                .font(MONO_MEDIUM)
+                .color(TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text(l.t(
+                    "Nguồn phát hành: GitHub Releases (pqminh-4/MinClean · Stable)",
+                    "Release source: GitHub Releases (pqminh-4/MinClean · Stable)"
+                ))
+                .size(11.5)
+                .color(TEXT_SECONDARY),
+                space::horizontal(),
+                update_actions,
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    )
+    .width(Length::Fill)
+    .padding(16)
+    .style(theme::aurora_card_style);
 
     // Safety Kernel Built-In Rules + Custom Exclusions Card
     let mut safety_col = Column::new().spacing(8).push(
@@ -346,7 +486,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .style(theme::aurora_card_style);
 
     scrollable(
-        column![header, prefs_row, safety_card, backups_card, audit_card]
+        column![header, prefs_row, update_card, safety_card, backups_card, audit_card]
             .spacing(14)
             .padding([0, 4]),
     )

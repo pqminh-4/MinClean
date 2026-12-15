@@ -1,10 +1,14 @@
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
+!ifndef VERSION
+  !define VERSION "0.3.0"
+!endif
+
 !system 'if not exist "..\target\release\bundle" mkdir "..\target\release\bundle"'
 
 Name "MinClean"
-OutFile "..\target\release\bundle\MinClean_0.2.0_Native_x64-setup.exe"
+OutFile "..\target\release\bundle\MinClean_${VERSION}_Native_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\MinCleanApp"
 InstallDirRegKey HKCU "Software\MinClean" "InstallDir"
 RequestExecutionLevel user
@@ -31,14 +35,27 @@ Unicode true
 Section "MinClean" SecMain
     SetOutPath "$INSTDIR"
 
-    ; Verify executable is not locked by a running instance before overwriting
-    IfFileExists "$INSTDIR\MinClean.exe" 0 +6
-    ClearErrors
-    FileOpen $0 "$INSTDIR\MinClean.exe" a
-    IfErrors 0 +3
+    ; Verify executable is not locked by a running instance before overwriting.
+    ; In silent auto-update (/S), wait up to 15s (30 x 500ms) for old MinClean.exe to exit cleanly.
+    IfFileExists "$INSTDIR\MinClean.exe" 0 lock_ok
+    StrCpy $R9 0
+    lock_retry:
+        ClearErrors
+        FileOpen $0 "$INSTDIR\MinClean.exe" a
+        IfErrors 0 lock_released
+        IfSilent 0 lock_interactive_fail
+        IntOp $R9 $R9 + 1
+        IntCmp $R9 30 lock_silent_fail 0 lock_silent_fail
+        Sleep 500
+        Goto lock_retry
+    lock_interactive_fail:
         MessageBox MB_OK|MB_ICONEXCLAMATION "MinClean is currently running. Please close MinClean and run the installer again."
         Abort
-    FileClose $0
+    lock_silent_fail:
+        Abort
+    lock_released:
+        FileClose $0
+    lock_ok:
 
     File "..\target\release\MinClean.exe"
 
@@ -52,7 +69,7 @@ Section "MinClean" SecMain
     ; Register in Windows Apps & Features cleanly
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "DisplayName" "MinClean (Studio Aurora Native)"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "Publisher" "MinClean"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "DisplayVersion" "0.2.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "DisplayIcon" "$INSTDIR\MinClean.exe,0"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -65,6 +82,14 @@ Section "MinClean" SecMain
     CreateShortcut "$SMPROGRAMS\MinClean\MinClean.lnk" "$INSTDIR\MinClean.exe"
     CreateShortcut "$SMPROGRAMS\MinClean\Uninstall MinClean.lnk" "$INSTDIR\Uninstall.exe"
     CreateShortcut "$DESKTOP\MinClean.lnk" "$INSTDIR\MinClean.exe"
+
+    ; Auto-relaunch newly updated MinClean.exe when invoked by built-in Auto-Updater (/S /RELAUNCH)
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/RELAUNCH" $R1
+    IfErrors skip_relaunch
+        Exec '"$INSTDIR\MinClean.exe"'
+    skip_relaunch:
 SectionEnd
 
 Section "Uninstall"

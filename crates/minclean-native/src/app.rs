@@ -27,6 +27,7 @@ use minclean_core::settings::{self, AppSettings};
 use minclean_core::uninstaller::{
     self, InstalledAppDto, LeftoverScanReport, RegBackupInfo,
 };
+use minclean_core::updater::{self, InstallKind, UpdateDownloadProgress, UpdateInfo};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -255,6 +256,22 @@ pub enum Message {
     PickExclusionFolder,
     ExclusionFolderPicked(Option<String>),
     RemoveExclusionFolder(String),
+
+    // Auto-Updater (Ed25519 + BLAKE3 + Smart Hybrid)
+    ToggleAutoCheckUpdates,
+    ClearSkippedVersion,
+    CheckForUpdates(bool), // true = manual user check, false = silent startup check
+    UpdateCheckFinished {
+        manual: bool,
+        result: Result<Option<UpdateInfo>, String>,
+    },
+    OpenUpdateModal,
+    CloseUpdateModal,
+    SkipAvailableVersion,
+    OpenReleaseUrl(String),
+    StartUpdateDownload,
+    CancelUpdateDownload,
+    UpdateDownloadFinished(Result<std::path::PathBuf, String>),
 }
 
 pub struct MinCleanApp {
@@ -333,6 +350,20 @@ pub struct MinCleanApp {
     pub custom_exclusions: Vec<String>,
     pub audit_entries: Vec<AuditEntry>,
     pub reg_backups: Vec<RegBackupInfo>,
+
+    // Auto-Updater
+    pub install_kind: InstallKind,
+    pub auto_check_updates: bool,
+    pub last_update_check_ts: i64,
+    pub skipped_version: Option<String>,
+    pub update_checking: bool,
+    pub update_available: Option<UpdateInfo>,
+    pub update_modal_open: bool,
+    pub update_downloading: bool,
+    pub update_cancel: Arc<AtomicBool>,
+    pub update_progress_shared: Arc<Mutex<Option<UpdateDownloadProgress>>>,
+    pub update_progress: Option<UpdateDownloadProgress>,
+    pub update_error: Option<String>,
 }
 
 impl MinCleanApp {
@@ -341,6 +372,12 @@ impl MinCleanApp {
         let saved = settings::load_settings();
         let audit_entries = audit::read_audit_history();
         let reg_backups = uninstaller::list_reg_backups();
+        let install_kind = updater::detect_install_kind();
+        let now_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let should_auto_check = updater::should_auto_check(&saved, now_ts);
 
         let cli_scan_path: Option<String> = {
             let mut args = std::env::args().skip(1);
@@ -428,6 +465,19 @@ impl MinCleanApp {
             custom_exclusions: saved.custom_exclusions,
             audit_entries,
             reg_backups,
+
+            install_kind,
+            auto_check_updates: saved.auto_check_updates,
+            last_update_check_ts: saved.last_update_check_ts,
+            skipped_version: saved.skipped_version,
+            update_checking: false,
+            update_available: None,
+            update_modal_open: false,
+            update_downloading: false,
+            update_cancel: Arc::new(AtomicBool::new(false)),
+            update_progress_shared: Arc::new(Mutex::new(None)),
+            update_progress: None,
+            update_error: None,
         };
 
         let chrome_task = window::latest().map(Message::ApplyWin11Chrome);
@@ -456,7 +506,24 @@ impl MinCleanApp {
             Message::DevGlobalCachesLoaded,
         );
 
-        let mut boot_tasks = vec![chrome_task, drives_task, quick_junk_task, global_dev_task];
+        // Clean up any leftover `MinClean.exe.old` from a Portable update & stale staged files
+        let cleanup_old_task = Task::perform(
+            async {
+                let _ = tokio::task::spawn_blocking(updater::cleanup_stale_update_artifacts).await;
+            },
+            |_| Message::ApplyWin11Chrome(None),
+        );
+
+        let mut boot_tasks = vec![
+            chrome_task,
+            drives_task,
+            quick_junk_task,
+            global_dev_task,
+            cleanup_old_task,
+        ];
+        if should_auto_check {
+            boot_tasks.push(app.update(Message::CheckForUpdates(false)));
+        }
         if let Some(p) = cli_scan_path {
             boot_tasks.push(app.update(Message::StartScan(p)));
         }
@@ -478,6 +545,9 @@ impl MinCleanApp {
             cleaner_permanent: self.cleaner_permanent,
             dev_permanent: self.dev_permanent,
             custom_exclusions: self.custom_exclusions.clone(),
+            auto_check_updates: self.auto_check_updates,
+            last_update_check_ts: self.last_update_check_ts,
+            skipped_version: self.skipped_version.clone(),
         };
         let _ = settings::save_settings(&s);
     }
@@ -510,7 +580,7 @@ impl MinCleanApp {
             None
         });
 
-        if self.scanning || self.dedup_scanning {
+        if self.scanning || self.dedup_scanning || self.update_downloading {
             Subscription::batch([
                 key_sub,
                 iced::time::every(Duration::from_millis(65)).map(|_| Message::TickProgress),
@@ -651,7 +721,9 @@ impl MinCleanApp {
                 if self.busy_modal {
                     return Task::none();
                 }
-                if self.pending_confirm.is_some() {
+                if self.update_modal_open && !self.update_downloading {
+                    self.update_modal_open = false;
+                } else if self.pending_confirm.is_some() {
                     self.pending_confirm = None;
                 } else if self.leftover_report.is_some() {
                     self.leftover_report = None;
@@ -833,6 +905,11 @@ impl MinCleanApp {
                 if self.dedup_scanning {
                     if let Ok(g) = self.dedup_progress_shared.lock() {
                         self.dedup_progress = g.clone();
+                    }
+                }
+                if self.update_downloading {
+                    if let Ok(g) = self.update_progress_shared.lock() {
+                        self.update_progress = g.clone();
                     }
                 }
                 Task::none()
@@ -2014,6 +2091,226 @@ impl MinCleanApp {
                 self.persist_settings();
                 Task::none()
             }
+
+            // === AUTO-UPDATER (ED25519 + BLAKE3 + SMART HYBRID) ===
+            Message::ToggleAutoCheckUpdates => {
+                self.auto_check_updates = !self.auto_check_updates;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::ClearSkippedVersion => {
+                self.skipped_version = None;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::CheckForUpdates(manual) => {
+                if self.update_checking || self.update_downloading {
+                    return Task::none();
+                }
+                self.update_checking = true;
+                self.update_error = None;
+                Task::perform(
+                    async move {
+                        let res = tokio::task::spawn_blocking(move || {
+                            updater::check_for_updates(env!("CARGO_PKG_VERSION"))
+                        })
+                        .await
+                        .map_err(|e| format!("Update check task failed: {e}"))
+                        .and_then(|x| x);
+                        (manual, res)
+                    },
+                    |(manual, result)| Message::UpdateCheckFinished { manual, result },
+                )
+            }
+            Message::UpdateCheckFinished { manual, result } => {
+                self.update_checking = false;
+                let now_ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                match result {
+                    Ok(Some(info)) => {
+                        self.last_update_check_ts = now_ts;
+                        self.persist_settings();
+                        let is_skipped = !manual
+                            && self
+                                .skipped_version
+                                .as_deref()
+                                .is_some_and(|s| s == info.version);
+                        if !is_skipped {
+                            self.update_available = Some(info);
+                            if manual {
+                                self.update_modal_open = true;
+                            }
+                        }
+                        Task::none()
+                    }
+                    Ok(None) => {
+                        self.last_update_check_ts = now_ts;
+                        self.update_available = None;
+                        self.persist_settings();
+                        if manual {
+                            let msg = format!(
+                                "{} (v{})",
+                                self.lang.t(
+                                    "Bạn đang dùng phiên bản mới nhất",
+                                    "You are already on the latest version"
+                                ),
+                                env!("CARGO_PKG_VERSION")
+                            );
+                            return self.push_toast(false, false, msg);
+                        }
+                        Task::none()
+                    }
+                    Err(err) => {
+                        if manual {
+                            let msg = format!(
+                                "{}: {err}",
+                                self.lang.t("Không thể kiểm tra cập nhật", "Update check failed")
+                            );
+                            return self.push_toast(true, false, msg);
+                        }
+                        // Silent startup check never bothers the user if offline or before first signed release
+                        Task::none()
+                    }
+                }
+            }
+            Message::OpenUpdateModal => {
+                if self.update_available.is_some() {
+                    self.update_error = None;
+                    self.update_modal_open = true;
+                }
+                Task::none()
+            }
+            Message::CloseUpdateModal => {
+                if !self.update_downloading {
+                    self.update_modal_open = false;
+                    self.update_error = None;
+                }
+                Task::none()
+            }
+            Message::SkipAvailableVersion => {
+                if let Some(ref info) = self.update_available {
+                    self.skipped_version = Some(info.version.clone());
+                    self.persist_settings();
+                }
+                self.update_available = None;
+                self.update_modal_open = false;
+                Task::none()
+            }
+            Message::OpenReleaseUrl(url) => {
+                if updater::verify::validate_download_url(&url, false).is_ok() {
+                    let _ = std::process::Command::new("cmd.exe")
+                        .args(["/C", "start", "", &url])
+                        .spawn();
+                }
+                Task::none()
+            }
+            Message::StartUpdateDownload => {
+                if self.busy_modal {
+                    let msg = self
+                        .lang
+                        .t(
+                            "Đang có tiến trình dọn rác hoạt động — vui lòng đợi hoàn tất trước khi cập nhật.",
+                            "Cleanup in progress — please wait before applying update.",
+                        )
+                        .to_string();
+                    return self.push_toast(false, true, msg);
+                }
+                let Some(info) = self.update_available.clone() else {
+                    return Task::none();
+                };
+                if self.update_downloading {
+                    return Task::none();
+                }
+
+                self.update_downloading = true;
+                self.update_error = None;
+                self.update_progress = Some(UpdateDownloadProgress {
+                    downloaded_bytes: 0,
+                    total_bytes: info.artifact.size_bytes,
+                    bytes_per_sec: 0,
+                    verifying: false,
+                });
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.update_cancel = cancel.clone();
+                let prog_shared = self.update_progress_shared.clone();
+                if let Ok(mut g) = prog_shared.lock() {
+                    *g = self.update_progress.clone();
+                }
+
+                let file_name = if info.install_kind.is_nsis() {
+                    format!("MinClean_{}_Native_x64-setup.exe", info.version)
+                } else {
+                    format!("MinClean_{}.exe", info.version)
+                };
+                let dest_path = updater::updates_cache_dir().join(file_name);
+
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            updater::download_update_artifact(
+                                &info.artifact,
+                                &dest_path,
+                                &cancel,
+                                false,
+                                |p| {
+                                    if let Ok(mut g) = prog_shared.lock() {
+                                        *g = Some(p);
+                                    }
+                                },
+                            )
+                        })
+                        .await
+                        .map_err(|e| format!("Download worker panicked: {e}"))?
+                    },
+                    Message::UpdateDownloadFinished,
+                )
+            }
+            Message::CancelUpdateDownload => {
+                self.update_cancel.store(true, Ordering::SeqCst);
+                self.update_downloading = false;
+                self.update_progress = None;
+                Task::none()
+            }
+            Message::UpdateDownloadFinished(res) => {
+                self.update_downloading = false;
+                self.update_progress = None;
+                match res {
+                    Ok(verified_path) => {
+                        if self.busy_modal {
+                            self.update_error = Some(
+                                self.lang
+                                    .t(
+                                        "Đã tải xong bản cập nhật, vui lòng đợi tiến trình dọn rác xong rồi thử lại.",
+                                        "Update downloaded; wait for active cleanup to finish then retry.",
+                                    )
+                                    .to_string(),
+                            );
+                            return Task::none();
+                        }
+                        self.persist_settings();
+                        let kind = self
+                            .update_available
+                            .as_ref()
+                            .map(|i| i.install_kind.clone())
+                            .unwrap_or_else(|| self.install_kind.clone());
+                        match updater::apply_verified_update(&kind, &verified_path) {
+                            Ok(()) => std::process::exit(0),
+                            Err(e) => {
+                                self.update_error = Some(e);
+                                Task::none()
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if !e.contains("cancelled") {
+                            self.update_error = Some(e);
+                        }
+                        Task::none()
+                    }
+                }
+            }
         }
     }
 
@@ -2270,6 +2567,38 @@ impl MinCleanApp {
             .into()
         };
 
+        let update_pill: Element<'_, Message> = if let Some(ref info) = self.update_available {
+            tooltip(
+                button(
+                    row![
+                        icons::update_up(13.0, AURORA_EMERALD),
+                        text(format!("v{}", info.version))
+                            .size(11.5)
+                            .font(MONO_MEDIUM),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 11])
+                .style(theme::accent_soft_btn(AURORA_EMERALD))
+                .on_press(Message::OpenUpdateModal),
+                container(
+                    text(format!(
+                        "{} v{}",
+                        l.t("Có phiên bản mới", "Update available"),
+                        info.version
+                    ))
+                    .size(11),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_style),
+                tooltip::Position::Bottom,
+            )
+            .into()
+        } else {
+            space::horizontal().width(Length::Fixed(0.0)).into()
+        };
+
         let header_content = row![
             icons::brand_orb(26.0),
             text("MinClean")
@@ -2277,7 +2606,7 @@ impl MinCleanApp {
                 .font(INTER_BOLD)
                 .color(TEXT_PRIMARY),
             space::horizontal().width(Length::Fixed(6.0)),
-            container(drives_strip).max_width(540.0),
+            container(drives_strip).max_width(500.0),
             tooltip(
                 button(icons::folder(14.0, TEXT_SECONDARY))
                     .padding([6, 8])
@@ -2289,6 +2618,7 @@ impl MinCleanApp {
                 tooltip::Position::Bottom,
             ),
             mft_pill,
+            update_pill,
             mouse_area(
                 space::horizontal()
                     .width(Length::Fill)
@@ -2455,6 +2785,10 @@ impl MinCleanApp {
         }
 
         if let Some(modal) = views::uninstaller::leftover_modal(self) {
+            layers.push(modal);
+        }
+
+        if let Some(modal) = views::update_modal::view(self) {
             layers.push(modal);
         }
 
