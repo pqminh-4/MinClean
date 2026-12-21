@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 authors = ["MinClean Contributors"]
 license = "MIT"
@@ -25,3 +25,7 @@ opt-level = 2
 
 [profile.dev.package.blake3]
 opt-level = 3
+
+[patch.crates-io]
+iced_wgpu = { path = "vendor/mindesign/crates/iced_wgpu" }
+iced_winit = { path = "vendor/mindesign/crates/iced_winit" }

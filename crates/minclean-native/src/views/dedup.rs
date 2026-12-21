@@ -2,22 +2,31 @@ use crate::app::{KeepPolicy, Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_count, format_duration, format_unix_local};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, bento_tile, cyan_text, violet_graphic, violet_text, DISPLAY_BOLD, INTER_BOLD,
+    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
 };
 use iced::border;
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use minstudio_ui::StudioTheme;
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
+    let t = app.current_theme();
+    let v_gfx = violet_graphic(t);
+    let v_txt = violet_text(t);
 
-    let mut size_pills = row![].spacing(6).align_y(Alignment::Center);
-    for (kb, label) in [(10u64, "≥10KB"), (100, "≥100KB"), (1024, "≥1MB"), (10240, "≥10MB")] {
+    let mut size_pills = row![].spacing(5).align_y(Alignment::Center);
+    for (kb, label) in [
+        (10u64, "≥10KB"),
+        (100, "≥100KB"),
+        (1024, "≥1MB"),
+        (10240, "≥10MB"),
+    ] {
         size_pills = size_pills.push(
-            button(text(label).size(11).font(MONO_MEDIUM))
-                .padding([6, 10])
-                .style(theme::drive_pill_btn(app.dedup_min_kb == kb))
+            button(text(label).size(10.5).font(MONO_MEDIUM))
+                .padding([5, 9])
+                .style(theme::drive_pill_btn(t, app.dedup_min_kb == kb))
                 .on_press(Message::SetDedupMinKb(kb)),
         );
     }
@@ -25,56 +34,70 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let scan_btn: Element<'_, Message> = if app.dedup_scanning {
         button(
             text(l.t("Dừng quét (Esc)", "Stop (Esc)"))
-                .size(12.5)
+                .size(12.0)
                 .font(INTER_SEMIBOLD),
         )
         .padding([8, 16])
-        .style(theme::accent_soft_btn(AURORA_CORAL))
+        .style(theme::accent_soft_btn(t, t.danger, t.danger_text))
         .on_press(Message::CancelDedup)
         .into()
     } else {
         button(
             row![
-                icons::zap(14.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                icons::zap(13.5, t.text_on_accent),
                 text(l.t("Bắt đầu quét BLAKE3", "Start BLAKE3 Scan"))
-                    .size(12.5)
+                    .size(12.0)
                     .font(INTER_BOLD),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
         )
         .padding([8, 18])
-        .style(theme::aurora_cta_btn)
+        .style(theme::cta_btn(t))
         .on_press_maybe((!app.dedup_roots.is_empty()).then_some(Message::StartDedup))
         .into()
     };
 
-    let header = row![
-        column![
-            text(l.t("Tìm File Trùng Lặp BLAKE3", "BLAKE3 Duplicate Finder"))
-                .size(18)
-                .font(INTER_BOLD)
-                .color(TEXT_PRIMARY),
-            text(l.t(
-                "Pipeline 4 tầng: Lọc kích thước & Inode → Pre-Hash 4KB → Băm SIMD BLAKE3 → Recycle Bin / NTFS Hardlink",
-                "4-stage funnel: Size & Inode Buckets → 4KB Pre-Hash → Full SIMD BLAKE3 → Recycle Bin / NTFS Hardlink"
-            ))
-            .size(12.5)
-            .color(TEXT_SECONDARY),
+    // Top Spatial Bento Hero Header Card
+    let header_card = container(
+        row![
+            column![
+                text(l.t(
+                    "RADAR TRÙNG LẶP 4 TẦNG SIMD BLAKE3",
+                    "4-STAGE SIMD BLAKE3 DUPLICATE RADAR"
+                ))
+                .size(10.0)
+                .font(MONO_MEDIUM)
+                .color(t.text_muted),
+                text(l.t("Tìm File Trùng Lặp BLAKE3", "BLAKE3 Duplicate Finder"))
+                    .size(16.5)
+                    .font(DISPLAY_BOLD)
+                    .color(t.text_primary),
+                text(l.t(
+                    "Lọc kích thước & Inode → Pre-Hash 4KB → Băm SIMD BLAKE3 → Recycle Bin / NTFS Hardlink",
+                    "Size & Inode Buckets → 4KB Pre-Hash → Full SIMD BLAKE3 → Recycle Bin / NTFS Hardlink"
+                ))
+                .size(11.5)
+                .color(t.text_secondary),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            size_pills,
+            scan_btn,
         ]
-        .spacing(4),
-        space::horizontal(),
-        size_pills,
-        scan_btn,
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(16)
+    .style(theme::bento_hero_style(t));
 
-    // Scrollable Target Folders Bar
+    // Scrollable Target Folders Bento Card
     let mut roots_row = row![
         text(l.t("Thư mục quét:", "Target Folders:"))
-            .size(12)
-            .color(TEXT_SECONDARY),
+            .size(11.5)
+            .font(INTER_MEDIUM)
+            .color(t.text_secondary),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -83,17 +106,20 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         roots_row = roots_row.push(
             container(
                 row![
-                    text(r.clone()).size(11.5).font(MONO_MEDIUM).color(TEXT_PRIMARY),
-                    button(text("×").size(12).color(TEXT_MUTED))
+                    text(r.clone())
+                        .size(11.0)
+                        .font(MONO_MEDIUM)
+                        .color(t.text_primary),
+                    button(text("×").size(12).color(t.text_muted))
                         .padding([0, 4])
-                        .style(theme::win_control_btn(true))
+                        .style(theme::icon_action_btn(t, true))
                         .on_press(Message::RemoveDedupRoot(r.clone())),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .padding([4, 10])
-            .style(theme::aurora_card_style),
+            .style(theme::bento_inset_tile_style(t)),
         );
     }
 
@@ -104,10 +130,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     scrollable::Scrollbar::new().width(3).scroller_width(3),
                 ))
                 .width(Length::Fill)
-                .style(theme::aurora_scrollable_style),
+                .style(theme::scrollable_style(t)),
             button(
                 row![
-                    icons::folder(13.0, AURORA_VIOLET),
+                    icons::folder(13.0, v_txt),
                     text(l.t("+ Thêm thư mục", "+ Add Folder"))
                         .size(11.5)
                         .font(INTER_MEDIUM),
@@ -116,144 +142,164 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
             )
             .padding([6, 12])
-            .style(theme::accent_soft_btn(AURORA_VIOLET))
+            .style(theme::accent_soft_btn(t, v_gfx, v_txt))
             .on_press(Message::PickDedupRoot),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([10, 14])
-    .style(theme::aurora_card_style);
+    .padding([9, 14])
+    .style(theme::card_style(t));
 
-    let mut page = column![header, roots_bar].spacing(12).height(Length::Fill);
+    let mut page = column![header_card, roots_bar]
+        .spacing(12)
+        .height(Length::Fill);
 
     if let Some(ref res) = app.dedup_result {
         let funnel = row![
             funnel_card(
-                l.t("1. Lọc kích thước", "1. Size Buckets"),
+                t,
+                l.t("1. LỌC KÍCH THƯỚC", "1. SIZE BUCKETS"),
                 format!(
                     "{} / {}",
                     format_count(res.size_candidates),
                     format_count(res.files_scanned)
                 ),
-                AURORA_CYAN
+                cyan_text(t)
             ),
             funnel_card(
-                l.t("2. Pre-Hash 4KB", "2. 4KB Pre-Hash"),
+                t,
+                l.t("2. PRE-HASH 4KB", "2. 4KB PRE-HASH"),
                 format_count(res.prehash_candidates),
-                AURORA_VIOLET
+                v_txt
             ),
             funnel_card(
-                l.t("3. Băm BLAKE3", "3. Full BLAKE3"),
+                t,
+                l.t("3. BĂM BLAKE3", "3. FULL BLAKE3"),
                 format_duration(res.elapsed_ms),
-                AURORA_EMERALD
+                t.ok_text
             ),
             funnel_card(
-                l.t("4. Lãng phí", "4. Wasted Space"),
+                t,
+                l.t("4. LÃNG PHÍ", "4. WASTED SPACE"),
                 format_bytes(res.total_wasted_bytes),
-                AURORA_AMBER
+                t.warn_text
             ),
         ]
-        .spacing(10);
+        .spacing(12);
         page = page.push(funnel);
 
         if !res.groups.is_empty() {
             let (sel_paths, sel_bytes, hl_pairs, hl_bytes) = app.compute_dedup_selection();
 
-            let policy_bar = row![
-                button(
-                    text(l.t("Giữ mới nhất", "Keep Newest"))
-                        .size(11.5)
-                        .font(INTER_MEDIUM)
-                )
-                .padding([6, 11])
-                .style(theme::drive_pill_btn(app.dedup_policy == KeepPolicy::Newest))
-                .on_press(Message::SetDedupPolicy(KeepPolicy::Newest)),
-                button(
-                    text(l.t("Giữ cũ nhất", "Keep Oldest"))
-                        .size(11.5)
-                        .font(INTER_MEDIUM)
-                )
-                .padding([6, 11])
-                .style(theme::drive_pill_btn(app.dedup_policy == KeepPolicy::Oldest))
-                .on_press(Message::SetDedupPolicy(KeepPolicy::Oldest)),
-                button(
-                    text(l.t("Đường dẫn ngắn nhất", "Shortest Path"))
-                        .size(11.5)
-                        .font(INTER_MEDIUM)
-                )
-                .padding([6, 11])
-                .style(theme::drive_pill_btn(app.dedup_policy == KeepPolicy::Shortest))
-                .on_press(Message::SetDedupPolicy(KeepPolicy::Shortest)),
-                button(
-                    text(if app.dedup_permanent {
-                        l.t("Xóa: Vĩnh viễn", "Delete: Permanent")
-                    } else {
-                        l.t("Xóa: Recycle Bin", "Delete: Recycle Bin")
-                    })
-                    .size(11)
-                    .font(INTER_MEDIUM)
-                    .color(if app.dedup_permanent {
-                        AURORA_CORAL
-                    } else {
-                        AURORA_EMERALD
-                    }),
-                )
-                .padding([6, 10])
-                .style(theme::ghost_pill_btn)
-                .on_press(Message::ToggleDedupPermanent),
-                space::horizontal(),
-                if !hl_pairs.is_empty() {
-                    Element::from(
-                        button(
-                            row![
-                                icons::link(14.0, AURORA_CYAN),
-                                text(format!(
-                                    "{} ({} · {})",
-                                    l.t("Gộp Hardlink", "Hardlink Merge"),
-                                    hl_pairs.len(),
-                                    format_bytes(hl_bytes)
-                                ))
-                                .size(11.5)
-                                .font(INTER_SEMIBOLD),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([7, 13])
-                        .style(theme::accent_soft_btn(AURORA_CYAN))
-                        .on_press(Message::RequestDedupHardlink),
+            let policy_bar = container(
+                row![
+                    button(
+                        text(l.t("Giữ mới nhất", "Keep Newest"))
+                            .size(11.0)
+                            .font(INTER_MEDIUM)
                     )
-                } else {
-                    space::horizontal().width(Length::Fixed(0.0)).into()
-                },
-                if !sel_paths.is_empty() {
-                    Element::from(
-                        button(
-                            row![
-                                icons::uninstall(14.0, Color::WHITE),
-                                text(format!(
-                                    "{} ({})",
-                                    l.t("Xóa bản thừa", "Remove Duplicates"),
-                                    format_bytes(sel_bytes)
-                                ))
-                                .size(11.5)
-                                .font(INTER_SEMIBOLD),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([7, 13])
-                        .style(theme::danger_cta_btn)
-                        .on_press(Message::RequestDedupTrash),
+                    .padding([5, 10])
+                    .style(theme::drive_pill_btn(
+                        t,
+                        app.dedup_policy == KeepPolicy::Newest
+                    ))
+                    .on_press(Message::SetDedupPolicy(KeepPolicy::Newest)),
+                    button(
+                        text(l.t("Giữ cũ nhất", "Keep Oldest"))
+                            .size(11.0)
+                            .font(INTER_MEDIUM)
                     )
-                } else {
-                    space::horizontal().width(Length::Fixed(0.0)).into()
-                },
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
+                    .padding([5, 10])
+                    .style(theme::drive_pill_btn(
+                        t,
+                        app.dedup_policy == KeepPolicy::Oldest
+                    ))
+                    .on_press(Message::SetDedupPolicy(KeepPolicy::Oldest)),
+                    button(
+                        text(l.t("Đường dẫn ngắn nhất", "Shortest Path"))
+                            .size(11.0)
+                            .font(INTER_MEDIUM)
+                    )
+                    .padding([5, 10])
+                    .style(theme::drive_pill_btn(
+                        t,
+                        app.dedup_policy == KeepPolicy::Shortest
+                    ))
+                    .on_press(Message::SetDedupPolicy(KeepPolicy::Shortest)),
+                    button(
+                        text(if app.dedup_permanent {
+                            l.t("Xóa: Vĩnh viễn", "Delete: Permanent")
+                        } else {
+                            l.t("Xóa: Recycle Bin", "Delete: Recycle Bin")
+                        })
+                        .size(11.0)
+                        .font(INTER_MEDIUM)
+                        .color(if app.dedup_permanent {
+                            t.danger_text
+                        } else {
+                            t.ok_text
+                        }),
+                    )
+                    .padding([5, 10])
+                    .style(theme::ghost_pill_btn(t))
+                    .on_press(Message::ToggleDedupPermanent),
+                    space::horizontal(),
+                    if !hl_pairs.is_empty() {
+                        Element::from(
+                            button(
+                                row![
+                                    icons::link(13.5, t.accent_text),
+                                    text(format!(
+                                        "{} ({} · {})",
+                                        l.t("Gộp Hardlink", "Hardlink Merge"),
+                                        hl_pairs.len(),
+                                        format_bytes(hl_bytes)
+                                    ))
+                                    .size(11.0)
+                                    .font(INTER_SEMIBOLD),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([6, 12])
+                            .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                            .on_press(Message::RequestDedupHardlink),
+                        )
+                    } else {
+                        space::horizontal().width(Length::Fixed(0.0)).into()
+                    },
+                    if !sel_paths.is_empty() {
+                        Element::from(
+                            button(
+                                row![
+                                    icons::uninstall(13.5, Color::WHITE),
+                                    text(format!(
+                                        "{} ({})",
+                                        l.t("Xóa bản thừa", "Remove Duplicates"),
+                                        format_bytes(sel_bytes)
+                                    ))
+                                    .size(11.0)
+                                    .font(INTER_SEMIBOLD),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([6, 13])
+                            .style(theme::danger_cta_btn(t))
+                            .on_press(Message::RequestDedupTrash),
+                        )
+                    } else {
+                        space::horizontal().width(Length::Fixed(0.0)).into()
+                    },
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([9, 13])
+            .style(theme::bento_safety_card_style(t));
 
             page = page.push(policy_bar);
 
@@ -265,35 +311,35 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let g_header = row![
                     container(
                         text(format!("BLAKE3: {}…", &g.hash[..14.min(g.hash.len())]))
-                            .size(10.5)
+                            .size(10.0)
                             .font(MONO_MEDIUM)
-                            .color(AURORA_VIOLET)
+                            .color(v_txt)
                     )
                     .padding([2, 8])
-                    .style(theme::pill_badge_style(AURORA_VIOLET)),
+                    .style(theme::pill_badge_style(t, v_gfx)),
                     text(g.files.first().map(|f| f.name.as_str()).unwrap_or(""))
-                        .size(13)
+                        .size(13.0)
                         .font(INTER_SEMIBOLD)
-                        .color(TEXT_PRIMARY),
+                        .color(t.text_primary),
                     text(format!("({}× {})", g.files.len(), format_bytes(g.file_size)))
-                        .size(11.5)
+                        .size(11.0)
                         .font(MONO_MEDIUM)
-                        .color(TEXT_MUTED),
+                        .color(t.text_muted),
                     space::horizontal(),
                     text(format!("-{}", format_bytes(g.wasted_bytes)))
                         .size(12.5)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_AMBER),
+                        .color(t.warn_text),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center);
 
-                let mut files_col = Column::new().spacing(4);
+                let mut files_col = Column::new().spacing(5);
                 for f in &g.files {
                     let remove = app.dedup_remove_set.contains(&f.path);
-                    let badge_col = if remove { AURORA_CORAL } else { AURORA_EMERALD };
+                    let badge_bg = if remove { t.danger } else { t.ok };
+                    let badge_fg = if remove { t.danger_text } else { t.ok_text };
 
-                    // Main toggle button + SIBLING OpenInExplorer button (fixes nested button bug!)
                     let toggle_btn = button(
                         row![
                             container(
@@ -304,41 +350,46 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                 })
                                 .size(9.5)
                                 .font(MONO_MEDIUM)
-                                .color(badge_col)
+                                .color(badge_fg)
                             )
                             .padding([2, 7])
-                            .style(theme::pill_badge_style(badge_col)),
+                            .style(theme::pill_badge_style(t, badge_bg)),
                             text(f.path.clone())
                                 .size(11.5)
                                 .font(MONO_MEDIUM)
-                                .color(if remove { TEXT_SECONDARY } else { TEXT_PRIMARY })
+                                .color(if remove {
+                                    t.text_secondary
+                                } else {
+                                    t.text_primary
+                                })
                                 .width(Length::Fill),
                             text(format_unix_local(f.modified_ts))
                                 .size(10.5)
                                 .font(MONO_MEDIUM)
-                                .color(TEXT_MUTED),
+                                .color(t.text_muted),
                         ]
                         .spacing(10)
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
                     .padding([7, 10])
-                    .style(|_, _| button::Style {
+                    .style(move |_, _| button::Style {
                         background: None,
-                        text_color: TEXT_PRIMARY,
+                        text_color: t.text_primary,
                         ..Default::default()
                     })
                     .on_press(Message::ToggleDedupRemove(g.hash.clone(), f.path.clone()));
 
-                    let open_btn = button(icons::external(13.0, TEXT_MUTED))
+                    let open_btn = button(icons::external(13.0, t.text_muted))
                         .padding(5)
-                        .style(theme::win_control_btn(false))
+                        .style(theme::icon_action_btn(t, false))
                         .on_press(Message::OpenInExplorer(f.path.clone()));
 
+                    let row_alpha = if t.is_dark { 0.08 } else { 0.09 };
                     let file_row = container(
                         row![toggle_btn, open_btn]
                             .spacing(4)
-                            .padding(iced::Padding {
+                            .padding(Padding {
                                 top: 0.0,
                                 right: 6.0,
                                 bottom: 0.0,
@@ -348,14 +399,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     )
                     .width(Length::Fill)
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(if remove {
-                            theme::with_alpha(AURORA_CORAL, 0.06)
-                        } else {
-                            theme::with_alpha(AURORA_EMERALD, 0.05)
-                        })),
+                        background: Some(Background::Color(theme::with_alpha(badge_bg, row_alpha))),
                         border: Border {
-                            radius: border::Radius::from(8.0),
-                            ..Default::default()
+                            color: theme::with_alpha(badge_bg, 0.24),
+                            width: 1.0,
+                            radius: border::Radius::from(11.0),
                         },
                         ..Default::default()
                     });
@@ -366,7 +414,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let group_card = container(column![g_header, files_col].spacing(10))
                     .width(Length::Fill)
                     .padding(14)
-                    .style(theme::aurora_card_style);
+                    .style(theme::card_style(t));
                 groups_col = groups_col.push(group_card);
             }
 
@@ -382,11 +430,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                 format_count(rem as u64),
                                 l.t("nhóm còn lại", "remaining")
                             ))
-                            .size(12)
+                            .size(12.0)
                             .font(INTER_MEDIUM),
                         )
                         .padding([8, 18])
-                        .style(theme::ghost_pill_btn)
+                        .style(theme::ghost_pill_btn(t))
                         .on_press(Message::LoadMoreDedup),
                     )
                     .width(Length::Fill)
@@ -398,23 +446,27 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             page = page.push(
                 scrollable(groups_col.padding([0, 4]))
                     .height(Length::Fill)
-                    .style(theme::aurora_scrollable_style),
+                    .style(theme::scrollable_style(t)),
             );
         } else {
             page = page.push(
                 container(
-                    column![
-                        icons::check(38.0, AURORA_EMERALD),
-                        text(l.t(
-                            "Không tìm thấy tệp trùng lặp nào!",
-                            "Zero duplicate files found!"
-                        ))
-                        .size(14)
-                        .font(INTER_SEMIBOLD)
-                        .color(AURORA_EMERALD),
-                    ]
-                    .spacing(10)
-                    .align_x(Alignment::Center),
+                    container(
+                        column![
+                            icons::check(38.0, t.ok),
+                            text(l.t(
+                                "Không tìm thấy tệp trùng lặp nào!",
+                                "Zero duplicate files found!"
+                            ))
+                            .size(14.0)
+                            .font(INTER_SEMIBOLD)
+                            .color(t.ok_text),
+                        ]
+                        .spacing(10)
+                        .align_x(Alignment::Center),
+                    )
+                    .padding(28)
+                    .style(theme::card_style(t)),
                 )
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -423,13 +475,24 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             );
         }
     } else if app.dedup_scanning {
-        // Real-time 4-stage Dedup Progress Telemetry!
         let (stage_label, detail_txt, pct) = if let Some(ref p) = app.dedup_progress {
             let lbl = match p.stage {
-                1 => l.t("Tầng 1/4: Thu thập tệp & Lọc Inode", "Stage 1/4: Collecting Files & Inodes"),
-                2 => l.t("Tầng 2/4: Pre-Hash 4KB Đầu/Giữa/Cuối", "Stage 2/4: 4KB Head/Mid/Tail Pre-Hash"),
-                3 => l.t("Tầng 3/4: Băm toàn bộ SIMD BLAKE3", "Stage 3/4: Full SIMD BLAKE3 Hashing"),
-                _ => l.t("Tầng 4/4: Tổng hợp nhóm trùng lặp", "Stage 4/4: Assembling Groups"),
+                1 => l.t(
+                    "Tầng 1/4: Thu thập tệp & Lọc Inode",
+                    "Stage 1/4: Collecting Files & Inodes",
+                ),
+                2 => l.t(
+                    "Tầng 2/4: Pre-Hash 4KB Đầu/Giữa/Cuối",
+                    "Stage 2/4: 4KB Head/Mid/Tail Pre-Hash",
+                ),
+                3 => l.t(
+                    "Tầng 3/4: Băm toàn bộ SIMD BLAKE3",
+                    "Stage 3/4: Full SIMD BLAKE3 Hashing",
+                ),
+                _ => l.t(
+                    "Tầng 4/4: Tổng hợp nhóm trùng lặp",
+                    "Stage 4/4: Assembling Groups",
+                ),
             };
             let progress_pct = if p.files_total > 0 {
                 let stage_base = match p.stage {
@@ -483,42 +546,35 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 container(space::horizontal())
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(AURORA_VIOLET)),
-                        border: Border {
-                            radius: border::Radius::from(999.0),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
+                    .style(theme::bento_progress_fill_style(v_gfx, t.accent_from)),
                 space::horizontal().width(Length::FillPortion(empty_p)),
             ]
             .width(Length::Fill),
         )
         .width(Length::Fixed(380.0))
         .height(Length::Fixed(6.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
-            border: Border {
-                radius: border::Radius::from(999.0),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        .style(theme::progress_track_style(t));
 
         page = page.push(
             container(
-                column![
-                    icons::brand_orb(56.0),
-                    text(stage_label)
-                        .size(16)
-                        .font(INTER_SEMIBOLD)
-                        .color(AURORA_VIOLET),
-                    bar,
-                    text(detail_txt).size(12.5).font(MONO_MEDIUM).color(AURORA_CYAN),
-                ]
-                .spacing(12)
-                .align_x(Alignment::Center),
+                container(
+                    column![
+                        icons::brand_orb(56.0),
+                        text(stage_label)
+                            .size(16.0)
+                            .font(INTER_SEMIBOLD)
+                            .color(v_txt),
+                        bar,
+                        text(detail_txt)
+                            .size(12.5)
+                            .font(MONO_MEDIUM)
+                            .color(t.accent_text),
+                    ]
+                    .spacing(12)
+                    .align_x(Alignment::Center),
+                )
+                .padding(26)
+                .style(theme::bento_hero_style(t)),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -528,17 +584,21 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     } else {
         page = page.push(
             container(
-                column![
-                    icons::dedup(42.0, AURORA_VIOLET),
-                    text(l.t(
-                        "Thêm một hoặc nhiều thư mục rồi nhấn Bắt đầu quét BLAKE3",
-                        "Add one or more folders and click Start BLAKE3 Scan"
-                    ))
-                    .size(13.5)
-                    .color(TEXT_SECONDARY),
-                ]
-                .spacing(12)
-                .align_x(Alignment::Center),
+                container(
+                    column![
+                        icons::dedup(42.0, v_gfx),
+                        text(l.t(
+                            "Thêm một hoặc nhiều thư mục rồi nhấn Bắt đầu quét BLAKE3",
+                            "Add one or more folders and click Start BLAKE3 Scan"
+                        ))
+                        .size(13.5)
+                        .color(t.text_secondary),
+                    ]
+                    .spacing(12)
+                    .align_x(Alignment::Center),
+                )
+                .padding(28)
+                .style(theme::card_style(t)),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -550,16 +610,21 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     page.into()
 }
 
-fn funnel_card<'a>(title: &'static str, value: String, accent: Color) -> Element<'a, Message> {
-    container(
+fn funnel_card<'a>(
+    t: StudioTheme,
+    title: &'static str,
+    value: String,
+    accent: Color,
+) -> Element<'a, Message> {
+    container(bento_tile(
+        t,
+        14,
         column![
-            text(title).size(11).color(TEXT_SECONDARY),
-            text(value).size(16).font(MONO_MEDIUM).color(accent),
+            text(title).size(10.0).font(MONO_MEDIUM).color(t.text_muted),
+            text(value).size(18.0).font(MONO_MEDIUM).color(accent),
         ]
         .spacing(4),
-    )
+    ))
     .width(Length::FillPortion(1))
-    .padding([12, 14])
-    .style(theme::aurora_card_style)
     .into()
 }

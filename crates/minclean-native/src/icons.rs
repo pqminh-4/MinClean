@@ -23,8 +23,6 @@ const SVG_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const SVG_EXTERNAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>"##;
 const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>"##;
 const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>"##;
-const SVG_MINIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>"##;
-const SVG_MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>"##;
 const SVG_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>"##;
 const SVG_UPDATE_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>"##;
 const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"##;
@@ -45,8 +43,6 @@ pub fn link(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_LINK
 pub fn external(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_EXTERNAL, size, color) }
 pub fn refresh(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_REFRESH, size, color) }
 pub fn check(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_CHECK, size, color) }
-pub fn minimize(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_MINIMIZE, size, color) }
-pub fn maximize(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_MAXIMIZE, size, color) }
 pub fn close(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_CLOSE, size, color) }
 pub fn update_up(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_UPDATE_UP, size, color) }
 pub fn download(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_DOWNLOAD, size, color) }

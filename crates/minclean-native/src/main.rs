@@ -49,25 +49,26 @@ fn load_window_icon() -> Option<window::Icon> {
 }
 
 pub fn main() -> iced::Result {
-    iced::application(MinCleanApp::boot, MinCleanApp::update, MinCleanApp::view)
+    let mut app_builder = iced::application(MinCleanApp::boot, MinCleanApp::update, MinCleanApp::view)
         .title(MinCleanApp::title)
         .theme(MinCleanApp::theme)
+        .style(MinCleanApp::style)
         .subscription(MinCleanApp::subscription)
-        .font(theme::FONT_INTER_REGULAR)
-        .font(theme::FONT_INTER_MEDIUM)
-        .font(theme::FONT_INTER_SEMIBOLD)
-        .font(theme::FONT_INTER_BOLD)
-        .font(theme::FONT_MONO_REGULAR)
-        .font(theme::FONT_MONO_MEDIUM)
         .default_font(theme::INTER)
         .window(window::Settings {
             size: Size::new(1360.0, 840.0),
             min_size: Some(Size::new(1040.0, 660.0)),
             decorations: false,
+            transparent: true,
             resizable: true,
             position: window::Position::Centered,
             icon: load_window_icon(),
             ..Default::default()
-        })
-        .run()
+        });
+
+    for font_bytes in minstudio_ui::fonts::ALL_FONT_BYTES {
+        app_builder = app_builder.font(*font_bytes);
+    }
+
+    app_builder.run()
 }

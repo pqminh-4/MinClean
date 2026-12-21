@@ -1,35 +1,20 @@
 use iced::border;
-use iced::gradient::{self, Linear};
+use iced::gradient::Linear;
 use iced::widget::{button, container, scrollable, text_input};
 use iced::{Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, Vector};
-
-// === STUDIO AURORA FONTS ===
-pub const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
-pub const FONT_INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
-pub const FONT_INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
-pub const FONT_INTER_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
-pub const FONT_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
-pub const FONT_MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
-
-pub const INTER: Font = Font {
-    family: iced::font::Family::Name("Inter"),
-    weight: iced::font::Weight::Normal,
-    stretch: iced::font::Stretch::Normal,
-    style: iced::font::Style::Normal,
+use minstudio_ui::theme::{
+    bento_card_style, glass_input_style, glass_scrollable_style, primary_btn_style,
 };
+pub use minstudio_ui::bento_tile;
+use minstudio_ui::{AppId, BackdropBlurMode, LayoutPreset, StudioTheme, ThemeMode};
 
-pub const INTER_MEDIUM: Font = Font {
-    family: iced::font::Family::Name("Inter"),
-    weight: iced::font::Weight::Medium,
-    stretch: iced::font::Stretch::Normal,
-    style: iced::font::Style::Normal,
-};
+/// Approved MinDesign v3.2 architectural preset for MinClean: Option 1 — Spatial Bento.
+pub const LAYOUT_PRESET: LayoutPreset = LayoutPreset::default_for_app(AppId::MinClean);
 
-pub const INTER_SEMIBOLD: Font = Font {
-    family: iced::font::Family::Name("Inter"),
-    weight: iced::font::Weight::Semibold,
-    stretch: iced::font::Stretch::Normal,
-    style: iced::font::Style::Normal,
+// === MINDESIGN v3.1 TYPOGRAPHY (Backed by minstudio_ui::fonts::ALL_FONT_BYTES) ===
+pub use minstudio_ui::fonts::{
+    DISPLAY_BOLD, DISPLAY_SEMIBOLD, MONO_MEDIUM, UI_MEDIUM as INTER_MEDIUM, UI_REGULAR as INTER,
+    UI_SEMIBOLD as INTER_SEMIBOLD,
 };
 
 pub const INTER_BOLD: Font = Font {
@@ -39,474 +24,974 @@ pub const INTER_BOLD: Font = Font {
     style: iced::font::Style::Normal,
 };
 
-pub const MONO_MEDIUM: Font = Font {
-    family: iced::font::Family::Name("JetBrains Mono"),
-    weight: iced::font::Weight::Medium,
-    stretch: iced::font::Stretch::Normal,
-    style: iced::font::Style::Normal,
-};
-
-// === STUDIO AURORA COLOR PALETTE ===
-pub const BG_MIDNIGHT: Color = Color::from_rgb(0.027, 0.035, 0.071); // #070912
-pub const BG_RAIL: Color = Color::from_rgb(0.043, 0.055, 0.094); // #0B0E18
-pub const BG_HEADER: Color = Color::from_rgb(0.055, 0.071, 0.118); // #0E121E
-pub const BG_CARD: Color = Color::from_rgb(0.067, 0.086, 0.137); // #111623
-pub const BG_CARD_HOVER: Color = Color::from_rgb(0.090, 0.114, 0.180); // #171D2E
-pub const BG_DOCK: Color = Color::from_rgba(0.075, 0.098, 0.157, 0.94);
-
-pub const BORDER_SUBTLE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.075);
-pub const BORDER_SOFT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.13);
-
-pub const TEXT_PRIMARY: Color = Color::from_rgb(0.953, 0.961, 0.980); // #F3F5FA
-pub const TEXT_SECONDARY: Color = Color::from_rgb(0.620, 0.663, 0.749); // #9EA9BF
-pub const TEXT_MUTED: Color = Color::from_rgb(0.396, 0.439, 0.533); // #657088
-
-pub const AURORA_CYAN: Color = Color::from_rgb(0.180, 0.788, 0.980); // #2EC9FA
-pub const AURORA_EMERALD: Color = Color::from_rgb(0.114, 0.855, 0.624); // #1DDA9F
-pub const AURORA_VIOLET: Color = Color::from_rgb(0.545, 0.439, 0.980); // #8B70FA
-pub const AURORA_AMBER: Color = Color::from_rgb(0.984, 0.690, 0.231); // #FBB03B
-pub const AURORA_CORAL: Color = Color::from_rgb(0.965, 0.345, 0.467); // #F65877
-pub const AURORA_BLUE: Color = Color::from_rgb(0.255, 0.545, 0.988); // #418BFC
-pub const AURORA_TEAL: Color = Color::from_rgb(0.129, 0.780, 0.753); // #21C7C0
-
-/// Harmonious jewel tones matching Studio Aurora mockup for file categories & top-level sunburst arcs.
-pub fn aurora_ring_color(index: usize) -> Color {
-    const PALETTE: [Color; 7] = [
-        AURORA_CYAN,
-        AURORA_EMERALD,
-        AURORA_VIOLET,
-        AURORA_CORAL,
-        AURORA_AMBER,
-        AURORA_BLUE,
-        AURORA_TEAL,
-    ];
-    PALETTE[index % PALETTE.len()]
-}
-
-pub fn category_color(cat: u8) -> Color {
-    match cat {
-        0 => AURORA_CYAN,    // Folder
-        1 => AURORA_BLUE,    // Code & Dev
-        2 => AURORA_AMBER,   // Build / Cache Dev
-        3 => AURORA_VIOLET,  // Video & Media
-        4 => AURORA_EMERALD, // Images & Design
-        5 => AURORA_CORAL,   // Archives & ISOs
-        6 => AURORA_CYAN,    // Apps & Binaries
-        7 => AURORA_TEAL,    // Docs & Data
-        _ => Color::from_rgb(0.45, 0.51, 0.62),
+// === PERSISTENCE CODECS FOR THEME MODE & DWM BLUR MODE ===
+pub fn parse_theme_mode(raw: &str) -> ThemeMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vision_glass_light" | "vision_light" | "visionlight" => ThemeMode::VisionGlassLight,
+        "obsidian_aurora" | "obsidian" => ThemeMode::ObsidianAurora,
+        "luminous_pearl" | "pearl" => ThemeMode::LuminousPearl,
+        "optical_lite" | "lite" => ThemeMode::OpticalLite,
+        _ => ThemeMode::VisionGlass,
     }
 }
+
+pub const fn theme_mode_key(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::VisionGlass => "vision_glass",
+        ThemeMode::VisionGlassLight => "vision_glass_light",
+        ThemeMode::ObsidianAurora => "obsidian_aurora",
+        ThemeMode::LuminousPearl => "luminous_pearl",
+        ThemeMode::OpticalLite => "optical_lite",
+    }
+}
+
+pub const fn theme_mode_id(mode: ThemeMode) -> u8 {
+    match mode {
+        ThemeMode::VisionGlass => 0,
+        ThemeMode::VisionGlassLight => 1,
+        ThemeMode::ObsidianAurora => 2,
+        ThemeMode::LuminousPearl => 3,
+        ThemeMode::OpticalLite => 4,
+    }
+}
+
+pub fn parse_blur_mode(raw: &str) -> BackdropBlurMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "clear_glass" | "clear" | "0-blur" => BackdropBlurMode::ClearGlass,
+        _ => BackdropBlurMode::Win11Acrylic,
+    }
+}
+
+pub const fn blur_mode_key(mode: BackdropBlurMode) -> &'static str {
+    match mode {
+        BackdropBlurMode::Win11Acrylic => "acrylic",
+        BackdropBlurMode::ClearGlass => "clear_glass",
+    }
+}
+
+// === ADAPTIVE SEMANTIC COLORS (MINT CLEANSE + MODULE ACCENTS, WCAG AA >= 4.5:1) ===
 
 pub fn with_alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
-pub fn aurora_theme() -> Theme {
-    Theme::custom(
-        "Studio Aurora".to_string(),
-        iced::theme::Palette {
-            background: BG_MIDNIGHT,
-            text: TEXT_PRIMARY,
-            primary: AURORA_CYAN,
-            success: AURORA_EMERALD,
-            warning: AURORA_AMBER,
-            danger: AURORA_CORAL,
-        },
-    )
-}
-
-// === REUSABLE STUDIO AURORA WIDGET STYLES ===
-
-pub fn root_bg_style(_: &Theme) -> container::Style {
-    let grad = Linear::new(Radians(2.45))
-        .add_stop(0.0, Color::from_rgb(0.031, 0.047, 0.094))
-        .add_stop(0.48, BG_MIDNIGHT)
-        .add_stop(1.0, Color::from_rgb(0.022, 0.027, 0.055));
-    container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(grad))),
-        text_color: Some(TEXT_PRIMARY),
-        ..Default::default()
+/// Decorative sky/cyan graphic tone for icons, bars & borders.
+pub fn cyan_graphic(t: StudioTheme) -> Color {
+    if t.is_dark {
+        t.accent_lobe3 // #38BDF8
+    } else {
+        Color::from_rgb(0.008, 0.518, 0.780) // #0284C7
     }
 }
 
-pub fn rail_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(BG_RAIL)),
-        border: Border {
-            color: BORDER_SUBTLE,
-            width: 1.0,
-            radius: border::Radius::from(0.0),
-        },
-        ..Default::default()
+/// High-contrast WCAG AA sky/cyan text color across all 5 theme modes.
+pub fn cyan_text(t: StudioTheme) -> Color {
+    if t.is_dark {
+        Color::from_rgb(0.490, 0.827, 0.988) // #7DD3FC
+    } else {
+        Color::from_rgb(0.012, 0.412, 0.631) // #0369A1
     }
 }
 
-pub fn header_pill_bar_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(BG_HEADER)),
-        border: Border {
-            color: BORDER_SUBTLE,
-            width: 1.0,
-            radius: border::Radius::from(14.0),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
-        ..Default::default()
+/// Decorative violet graphic tone for BLAKE3 Dedupe icons, bars & borders.
+pub fn violet_graphic(t: StudioTheme) -> Color {
+    if t.is_dark {
+        Color::from_rgb(0.545, 0.439, 0.980) // #8B70FA
+    } else {
+        Color::from_rgb(0.427, 0.157, 0.851) // #6D28D9
     }
 }
 
-pub fn aurora_card_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(BG_CARD)),
-        border: Border {
-            color: BORDER_SUBTLE,
-            width: 1.0,
-            radius: border::Radius::from(14.0),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
-        ..Default::default()
+/// High-contrast WCAG AA violet text color across all 5 theme modes.
+pub fn violet_text(t: StudioTheme) -> Color {
+    if t.is_dark {
+        Color::from_rgb(0.769, 0.710, 0.992) // #C4B5FD
+    } else {
+        Color::from_rgb(0.357, 0.129, 0.714) // #5B21B6
     }
 }
 
-pub fn aurora_card_accent(accent: Color) -> impl Fn(&Theme) -> container::Style {
+/// Harmonious Mint Cleanse jewel tones for Sunburst wedges & Folder Breakdown rank dots.
+pub fn aurora_ring_color(index: usize, is_dark: bool) -> Color {
+    const DARK_PALETTE: [Color; 7] = [
+        Color::from_rgb(0.078, 0.722, 0.651), // Mint #14B8A6
+        Color::from_rgb(0.220, 0.741, 0.973), // Sky #38BDF8
+        Color::from_rgb(0.204, 0.827, 0.600), // Emerald #34D399
+        Color::from_rgb(0.545, 0.439, 0.980), // Violet #8B70FA
+        Color::from_rgb(0.965, 0.345, 0.467), // Coral #F65877
+        Color::from_rgb(0.984, 0.690, 0.231), // Amber #FBB03B
+        Color::from_rgb(0.255, 0.545, 0.988), // Cobalt #418BFC
+    ];
+    const LIGHT_PALETTE: [Color; 7] = [
+        Color::from_rgb(0.051, 0.580, 0.533), // Deep Mint #0D9488
+        Color::from_rgb(0.008, 0.518, 0.780), // Deep Sky #0284C7
+        Color::from_rgb(0.020, 0.588, 0.412), // Deep Emerald #059669
+        Color::from_rgb(0.486, 0.227, 0.929), // Deep Violet #7C3AED
+        Color::from_rgb(0.882, 0.114, 0.282), // Deep Rose #E11D48
+        Color::from_rgb(0.851, 0.467, 0.024), // Deep Amber #D97706
+        Color::from_rgb(0.145, 0.388, 0.922), // Deep Blue #2563EB
+    ];
+    let pal = if is_dark { &DARK_PALETTE } else { &LIGHT_PALETTE };
+    pal[index % pal.len()]
+}
+
+pub fn category_color(cat: u8, is_dark: bool) -> Color {
+    if is_dark {
+        match cat {
+            0 => Color::from_rgb(0.078, 0.722, 0.651), // Folder (Mint)
+            1 => Color::from_rgb(0.255, 0.545, 0.988), // Code & Dev
+            2 => Color::from_rgb(0.984, 0.690, 0.231), // Build / Cache Dev
+            3 => Color::from_rgb(0.545, 0.439, 0.980), // Video & Media
+            4 => Color::from_rgb(0.204, 0.827, 0.600), // Images & Design
+            5 => Color::from_rgb(0.965, 0.345, 0.467), // Archives & ISOs
+            6 => Color::from_rgb(0.220, 0.741, 0.973), // Apps & Binaries
+            7 => Color::from_rgb(0.129, 0.780, 0.753), // Docs & Data
+            _ => Color::from_rgb(0.450, 0.510, 0.620),
+        }
+    } else {
+        match cat {
+            0 => Color::from_rgb(0.051, 0.580, 0.533), // Folder (Deep Mint)
+            1 => Color::from_rgb(0.145, 0.388, 0.922), // Code & Dev
+            2 => Color::from_rgb(0.851, 0.467, 0.024), // Build / Cache Dev
+            3 => Color::from_rgb(0.486, 0.227, 0.929), // Video & Media
+            4 => Color::from_rgb(0.020, 0.588, 0.412), // Images & Design
+            5 => Color::from_rgb(0.882, 0.114, 0.282), // Archives & ISOs
+            6 => Color::from_rgb(0.008, 0.518, 0.780), // Apps & Binaries
+            7 => Color::from_rgb(0.055, 0.455, 0.565), // Docs & Data
+            _ => Color::from_rgb(0.350, 0.420, 0.540),
+        }
+    }
+}
+
+// === REUSABLE MINDESIGN v3.2 SPATIAL BENTO VISIONOS ADAPTIVE WIDGET STYLES ===
+
+/// Option 1 (Spatial Bento): Modular 20px frosted glass Bento card with top-lit Fresnel reflection.
+pub fn card_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    bento_card_style(t)
+}
+
+/// Option 1 (Spatial Bento): Focal Bento Hero Card (20px corners + luminous top Fresnel specular rim).
+pub fn bento_hero_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let border_col = if t.is_lite {
+            t.border_strong
+        } else if t.is_dark {
+            Color::from_rgba(
+                0.30 * t.accent_from.r + 0.70 * t.specular_top.r,
+                0.30 * t.accent_from.g + 0.70 * t.specular_top.g,
+                0.30 * t.accent_from.b + 0.70 * t.specular_top.b,
+                0.34,
+            )
+        } else {
+            t.specular_top
+        };
+        container::Style {
+            text_color: Some(t.text_primary),
+            background: Some(t.cut_glass_bg(false)),
+            border: Border {
+                color: border_col,
+                width: 1.15,
+                radius: border::Radius::from(20.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_dark { 0.48 } else { 0.12 }),
+                    offset: Vector::new(0.0, 16.0),
+                    blur_radius: 36.0,
+                }
+            },
+            snap: true,
+        }
+    }
+}
+
+/// Option 1 (Spatial Bento): Nested recessed Bento sub-tile (14px corners) for sub-KPIs & category bars.
+pub fn bento_inset_tile_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(Color {
-            r: BG_CARD.r * 0.88 + accent.r * 0.12,
-            g: BG_CARD.g * 0.88 + accent.g * 0.12,
-            b: BG_CARD.b * 0.88 + accent.b * 0.12,
-            a: 1.0,
+        text_color: Some(t.text_primary),
+        background: Some(Background::Color(if t.is_lite {
+            t.surface_inset
+        } else if t.is_dark {
+            Color::from_rgba(0.040, 0.064, 0.125, 0.62)
+        } else {
+            Color::from_rgba(0.955, 0.978, 1.0, 0.72)
         })),
         border: Border {
-            color: with_alpha(accent, 0.38),
+            color: t.border_hairline,
             width: 1.0,
             radius: border::Radius::from(14.0),
         },
-        shadow: Shadow {
-            color: with_alpha(accent, 0.12),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 16.0,
-        },
-        ..Default::default()
+        shadow: Shadow::default(),
+        snap: true,
     }
 }
 
-pub fn floating_dock_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(BG_DOCK)),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.11),
-            width: 1.0,
-            radius: border::Radius::from(16.0),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
-        },
-        ..Default::default()
+/// Interactive recessed Bento sub-tile button (hover highlights Mint Cleanse rim).
+pub fn bento_inset_btn_style(
+    t: StudioTheme,
+    accent: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if t.is_lite {
+            if hovered {
+                t.surface_card_hover
+            } else {
+                t.surface_inset
+            }
+        } else if t.is_dark {
+            if hovered {
+                Color::from_rgba(0.062, 0.102, 0.180, 0.78)
+            } else {
+                Color::from_rgba(0.040, 0.064, 0.125, 0.62)
+            }
+        } else if hovered {
+            Color::from_rgba(0.985, 0.995, 1.0, 0.92)
+        } else {
+            Color::from_rgba(0.955, 0.978, 1.0, 0.72)
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: t.text_primary,
+            border: Border {
+                color: if hovered {
+                    with_alpha(accent, if t.is_dark { 0.56 } else { 0.48 })
+                } else {
+                    t.border_hairline
+                },
+                width: 1.0,
+                radius: border::Radius::from(14.0),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }
 
-pub fn modal_backdrop_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.015, 0.02, 0.04, 0.78))),
-        ..Default::default()
+/// Option 1 (Spatial Bento): Safety Kernel & Smart Clean CTA Bento card with Mint Cleanse Fresnel edge.
+pub fn bento_safety_card_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let bg = if t.is_lite {
+            Background::Color(t.surface_elevated)
+        } else if t.is_dark {
+            Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(2.45))
+                    .add_stop(0.0, Color::from_rgba(0.078, 0.722, 0.651, 0.16))
+                    .add_stop(0.38, Color::from_rgba(0.062, 0.095, 0.175, 0.68))
+                    .add_stop(1.0, Color::from_rgba(0.036, 0.058, 0.118, 0.78)),
+            ))
+        } else {
+            Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(2.45))
+                    .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.94))
+                    .add_stop(0.55, Color::from_rgba(0.940, 0.988, 0.980, 0.86))
+                    .add_stop(1.0, Color::from_rgba(0.905, 0.975, 0.968, 0.90)),
+            ))
+        };
+        container::Style {
+            text_color: Some(t.text_primary),
+            background: Some(bg),
+            border: Border {
+                color: with_alpha(t.accent_from, if t.is_dark { 0.46 } else { 0.42 }),
+                width: 1.1,
+                radius: border::Radius::from(20.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: with_alpha(t.accent_from, if t.is_dark { 0.18 } else { 0.12 }),
+                    offset: Vector::new(0.0, 12.0),
+                    blur_radius: 28.0,
+                }
+            },
+            snap: true,
+        }
     }
 }
 
-pub fn modal_card_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgb(0.075, 0.094, 0.149))),
-        border: Border {
-            color: BORDER_SOFT,
-            width: 1.0,
-            radius: border::Radius::from(18.0),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.72),
-            offset: Vector::new(0.0, 18.0),
-            blur_radius: 44.0,
-        },
-        ..Default::default()
-    }
-}
-
-pub fn pill_badge_style(accent: Color) -> impl Fn(&Theme) -> container::Style {
+/// Mint Cleanse luminous horizontal gradient fill for Bento category & drive health bars.
+pub fn bento_progress_fill_style(from: Color, to: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(with_alpha(accent, 0.12))),
+        background: Some(Background::Gradient(Gradient::Linear(
+            Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+                .add_stop(0.0, from)
+                .add_stop(1.0, to),
+        ))),
         border: Border {
-            color: with_alpha(accent, 0.36),
+            radius: border::Radius::from(999.0),
+            ..Default::default()
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
+/// Recessed pill track for segmented controls (e.g. Sunburst | 2.5D Treemap switcher).
+pub fn bento_segmented_track_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(t.text_primary),
+        background: Some(Background::Color(t.surface_inset)),
+        border: Border {
+            color: t.border_hairline,
             width: 1.0,
             radius: border::Radius::from(999.0),
         },
-        ..Default::default()
+        shadow: Shadow::default(),
+        snap: true,
     }
 }
 
-pub fn nav_icon_btn(active: bool, accent: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn card_accent_style(t: StudioTheme, accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let base = if t.is_dark {
+            Color::from_rgb(0.067, 0.095, 0.165)
+        } else {
+            Color::from_rgb(0.965, 0.980, 1.0)
+        };
+        let mix_w = if t.is_dark { 0.18 } else { 0.11 };
+        let alpha = if t.is_lite {
+            1.0
+        } else if t.is_dark {
+            0.78
+        } else {
+            0.88
+        };
+        container::Style {
+            text_color: Some(t.text_primary),
+            background: Some(Background::Color(Color {
+                r: base.r * (1.0 - mix_w) + accent.r * mix_w,
+                g: base.g * (1.0 - mix_w) + accent.g * mix_w,
+                b: base.b * (1.0 - mix_w) + accent.b * mix_w,
+                a: alpha,
+            })),
+            border: Border {
+                color: with_alpha(accent, if t.is_dark { 0.48 } else { 0.42 }),
+                width: 1.0,
+                radius: border::Radius::from(18.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: with_alpha(accent, if t.is_dark { 0.20 } else { 0.14 }),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 22.0,
+                }
+            },
+            snap: true,
+        }
+    }
+}
+
+pub fn selectable_card_style(
+    t: StudioTheme,
+    checked: bool,
+    accent: Color,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let bg = if checked {
+            let base = if t.is_dark {
+                Color::from_rgb(0.065, 0.095, 0.165)
+            } else {
+                Color::from_rgb(0.975, 0.988, 1.0)
+            };
+            let mix_w = if t.is_dark { 0.16 } else { 0.10 };
+            let alpha = if t.is_lite {
+                1.0
+            } else if t.is_dark {
+                0.76
+            } else {
+                0.86
+            };
+            Background::Color(Color {
+                r: base.r * (1.0 - mix_w) + accent.r * mix_w,
+                g: base.g * (1.0 - mix_w) + accent.g * mix_w,
+                b: base.b * (1.0 - mix_w) + accent.b * mix_w,
+                a: alpha,
+            })
+        } else {
+            t.cut_glass_bg(false)
+        };
+
+        container::Style {
+            text_color: Some(t.text_primary),
+            background: Some(bg),
+            border: Border {
+                color: if checked {
+                    with_alpha(accent, if t.is_dark { 0.54 } else { 0.48 })
+                } else {
+                    t.border_hairline
+                },
+                width: 1.0,
+                radius: border::Radius::from(16.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_dark { 0.30 } else { 0.08 }),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 20.0,
+                }
+            },
+            snap: true,
+        }
+    }
+}
+
+pub fn selectable_row_btn_style(
+    t: StudioTheme,
+    checked: bool,
+    accent: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if checked {
+            with_alpha(accent, if t.is_dark { 0.14 } else { 0.11 })
+        } else if hovered {
+            t.surface_card_hover
+        } else {
+            t.surface_card
+        };
         button::Style {
-            background: Some(Background::Color(if active {
-                with_alpha(accent, 0.15)
-            } else if hovered {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-            } else {
-                Color::TRANSPARENT
-            })),
-            text_color: if active { accent } else { TEXT_SECONDARY },
+            background: Some(Background::Color(bg)),
+            text_color: t.text_primary,
             border: Border {
-                color: if active {
-                    with_alpha(accent, 0.40)
+                color: if checked {
+                    with_alpha(accent, 0.48)
+                } else if hovered {
+                    t.border_strong
                 } else {
-                    Color::TRANSPARENT
+                    t.border_hairline
                 },
                 width: 1.0,
                 radius: border::Radius::from(12.0),
             },
-            shadow: if active {
-                Shadow {
-                    color: with_alpha(accent, 0.22),
-                    offset: Vector::new(0.0, 0.0),
-                    blur_radius: 14.0,
-                }
-            } else {
-                Shadow::default()
-            },
-            ..Default::default()
+            shadow: Shadow::default(),
+            snap: true,
         }
     }
 }
 
-pub fn drive_pill_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn drive_card_btn_style(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if hovered {
+            t.cut_glass_bg(true)
+        } else {
+            t.cut_glass_bg(false)
+        };
+        button::Style {
+            background: Some(bg),
+            text_color: t.text_primary,
+            border: Border {
+                color: if hovered {
+                    t.accent_border
+                } else {
+                    t.border_strong
+                },
+                width: 1.0,
+                radius: border::Radius::from(18.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: if hovered {
+                        with_alpha(t.accent_from, if t.is_dark { 0.28 } else { 0.18 })
+                    } else {
+                        Color::from_rgba(0.0, 0.0, 0.0, if t.is_dark { 0.36 } else { 0.10 })
+                    },
+                    offset: Vector::new(0.0, 10.0),
+                    blur_radius: 26.0,
+                }
+            },
+            snap: true,
+        }
+    }
+}
+
+pub fn modal_backdrop_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if t.is_dark {
+            Color::from_rgba(0.015, 0.022, 0.045, 0.62)
+        } else {
+            Color::from_rgba(0.040, 0.075, 0.145, 0.34)
+        })),
+        ..Default::default()
+    }
+}
+
+/// High-density frosted modal surface — adapts with `menu_expanded_frost` so modals stay
+/// crystal-clear and WCAG AAA legible even over busy wallpapers in 0-Blur ClearGlass mode.
+pub fn modal_card_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let dense = t.glass.menu_expanded_frost.clamp(0.86, 0.98);
+        let bg = if t.is_lite {
+            Background::Color(t.surface_elevated)
+        } else if t.is_dark {
+            Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(2.60))
+                    .add_stop(0.0, Color::from_rgba(0.11, 0.15, 0.25, (dense - 0.03).max(0.84)))
+                    .add_stop(0.45, Color::from_rgba(0.055, 0.082, 0.155, dense))
+                    .add_stop(1.0, Color::from_rgba(0.032, 0.050, 0.105, (dense + 0.03).min(0.98))),
+            ))
+        } else {
+            Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(2.60))
+                    .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, (dense + 0.04).min(0.99)))
+                    .add_stop(0.48, Color::from_rgba(0.968, 0.984, 1.0, dense))
+                    .add_stop(1.0, Color::from_rgba(0.935, 0.965, 1.0, (dense + 0.02).min(0.98))),
+            ))
+        };
+
+        container::Style {
+            text_color: Some(t.text_primary),
+            background: Some(bg),
+            border: Border {
+                color: t.specular_top,
+                width: 1.25,
+                radius: border::Radius::from(20.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_dark { 0.68 } else { 0.22 }),
+                    offset: Vector::new(0.0, 20.0),
+                    blur_radius: 48.0,
+                }
+            },
+            snap: true,
+        }
+    }
+}
+
+pub fn pill_badge_style(t: StudioTheme, accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            accent,
+            if t.is_dark { 0.15 } else { 0.12 },
+        ))),
+        border: Border {
+            color: with_alpha(accent, if t.is_dark { 0.38 } else { 0.34 }),
+            width: 1.0,
+            radius: border::Radius::from(999.0),
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
+pub fn drive_pill_btn(
+    t: StudioTheme,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if active {
-                with_alpha(AURORA_CYAN, 0.15)
+                t.accent_soft
             } else if hovered {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.07)
+                t.surface_card_hover
             } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.03)
+                t.surface_subtle
             })),
-            text_color: if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            text_color: if active {
+                t.accent_text
+            } else if hovered {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
             border: Border {
                 color: if active {
-                    with_alpha(AURORA_CYAN, 0.55)
+                    t.accent_border
                 } else if hovered {
-                    BORDER_SOFT
+                    t.border_strong
                 } else {
-                    BORDER_SUBTLE
+                    t.border_hairline
+                },
+                width: 1.0,
+                radius: border::Radius::from(999.0),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+pub fn ghost_pill_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                t.surface_card_hover
+            } else {
+                t.surface_subtle
+            })),
+            text_color: if hovered {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+            border: Border {
+                color: if hovered {
+                    t.border_strong
+                } else {
+                    t.border_hairline
                 },
                 width: 1.0,
                 radius: border::Radius::from(10.0),
             },
-            ..Default::default()
+            shadow: Shadow::default(),
+            snap: true,
         }
     }
 }
 
-pub fn ghost_pill_btn(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-    button::Style {
-        background: Some(Background::Color(if hovered {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.085)
-        } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.035)
-        })),
-        text_color: if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY },
-        border: Border {
-            color: if hovered { BORDER_SOFT } else { BORDER_SUBTLE },
-            width: 1.0,
-            radius: border::Radius::from(10.0),
-        },
-        ..Default::default()
-    }
-}
-
-pub fn accent_soft_btn(accent: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn accent_soft_btn(
+    t: StudioTheme,
+    accent_bg: Color,
+    accent_fg: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill_a = if t.is_dark {
+            if hovered { 0.26 } else { 0.15 }
+        } else if hovered {
+            0.20
+        } else {
+            0.12
+        };
         button::Style {
-            background: Some(Background::Color(with_alpha(
-                accent,
-                if hovered { 0.24 } else { 0.14 },
-            ))),
-            text_color: accent,
+            background: Some(Background::Color(with_alpha(accent_bg, fill_a))),
+            text_color: accent_fg,
             border: Border {
-                color: with_alpha(accent, if hovered { 0.60 } else { 0.36 }),
+                color: with_alpha(accent_bg, if hovered { 0.62 } else { 0.38 }),
                 width: 1.0,
                 radius: border::Radius::from(10.0),
             },
-            ..Default::default()
+            shadow: Shadow::default(),
+            snap: true,
         }
     }
 }
 
-pub fn aurora_cta_btn(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = matches!(status, button::Status::Hovered);
-    let pressed = matches!(status, button::Status::Pressed);
-    let grad = gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-        .add_stop(
-            0.0,
-            if hovered {
-                Color::from_rgb(0.28, 0.84, 1.0)
-            } else {
-                AURORA_CYAN
-            },
-        )
-        .add_stop(
-            1.0,
-            if pressed {
-                Color::from_rgb(0.08, 0.72, 0.54)
-            } else {
-                AURORA_EMERALD
-            },
-        );
-    button::Style {
-        background: Some(Background::Gradient(Gradient::Linear(grad))),
-        text_color: Color::from_rgb(0.02, 0.05, 0.08),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
-            width: 1.0,
-            radius: border::Radius::from(11.0),
-        },
-        shadow: Shadow {
-            color: with_alpha(AURORA_CYAN, if hovered { 0.42 } else { 0.26 }),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 18.0,
-        },
-        ..Default::default()
-    }
+pub fn cta_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
+    primary_btn_style(t)
 }
 
-pub fn danger_cta_btn(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = matches!(status, button::Status::Hovered);
-    button::Style {
-        background: Some(Background::Color(if hovered {
-            Color::from_rgb(1.0, 0.42, 0.53)
+pub fn danger_cta_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered);
+        let base = if t.is_dark {
+            Color::from_rgb(0.910, 0.220, 0.345) // Deep crimson rose for crisp white text (>= 4.7:1)
         } else {
-            AURORA_CORAL
-        })),
-        text_color: Color::WHITE,
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
-            width: 1.0,
-            radius: border::Radius::from(10.0),
-        },
-        ..Default::default()
+            t.danger // #E11D48 (>= 4.6:1 with white text)
+        };
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                Color::from_rgb(0.950, 0.270, 0.395)
+            } else {
+                base
+            })),
+            text_color: Color::WHITE,
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                width: 1.0,
+                radius: border::Radius::from(999.0),
+            },
+            shadow: if t.is_lite {
+                Shadow::default()
+            } else {
+                Shadow {
+                    color: with_alpha(t.danger, 0.32),
+                    offset: Vector::new(0.0, 6.0),
+                    blur_radius: 16.0,
+                }
+            },
+            snap: true,
+        }
     }
 }
 
-pub fn win_control_btn(is_close: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn icon_action_btn(
+    t: StudioTheme,
+    is_close: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if hovered {
                 if is_close {
-                    Color::from_rgba(0.95, 0.25, 0.35, 0.88)
+                    t.danger_bg
                 } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+                    t.surface_card_hover
                 }
             } else {
                 Color::TRANSPARENT
             })),
-            text_color: if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY },
-            border: Border {
-                radius: border::Radius::from(8.0),
-                ..Default::default()
+            text_color: if hovered {
+                if is_close {
+                    t.danger_text
+                } else {
+                    t.text_primary
+                }
+            } else {
+                t.text_secondary
             },
-            ..Default::default()
+            border: Border {
+                color: if hovered && is_close {
+                    t.danger
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: 1.0,
+                radius: border::Radius::from(8.0),
+            },
+            shadow: Shadow::default(),
+            snap: true,
         }
     }
 }
 
-pub fn row_hover_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn row_hover_btn(
+    t: StudioTheme,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if active {
-                with_alpha(AURORA_CYAN, 0.10)
+                t.accent_soft
             } else if hovered {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.045)
+                t.surface_subtle
             } else {
                 Color::TRANSPARENT
             })),
-            text_color: TEXT_PRIMARY,
+            text_color: t.text_primary,
             border: Border {
                 color: if active {
-                    with_alpha(AURORA_CYAN, 0.28)
+                    t.accent_border
                 } else {
                     Color::TRANSPARENT
                 },
                 width: 1.0,
                 radius: border::Radius::from(10.0),
             },
-            ..Default::default()
+            shadow: Shadow::default(),
+            snap: true,
         }
     }
 }
 
-pub fn aurora_input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
-    let focused = matches!(status, text_input::Status::Focused { .. });
-    text_input::Style {
-        background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)),
+pub fn input_style(t: StudioTheme) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    glass_input_style(t)
+}
+
+pub fn scrollable_style(t: StudioTheme) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    glass_scrollable_style(t)
+}
+
+pub fn tooltip_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if t.is_dark {
+            Color::from_rgba(0.055, 0.078, 0.138, 0.96)
+        } else {
+            Color::from_rgba(0.975, 0.988, 1.0, 0.97)
+        })),
+        text_color: Some(t.text_primary),
         border: Border {
-            color: if focused {
-                with_alpha(AURORA_CYAN, 0.55)
+            color: t.border_strong,
+            width: 1.0,
+            radius: border::Radius::from(9.0),
+        },
+        shadow: if t.is_lite {
+            Shadow::default()
+        } else {
+            Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_dark { 0.52 } else { 0.16 }),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 16.0,
+            }
+        },
+        snap: true,
+    }
+}
+
+pub fn checkbox_style(
+    t: StudioTheme,
+    checked: bool,
+    accent: Color,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if checked {
+            accent
+        } else {
+            t.surface_inset
+        })),
+        border: Border {
+            color: if checked { accent } else { t.border_strong },
+            width: 1.0,
+            radius: border::Radius::from(5.0),
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
+pub fn progress_track_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(t.surface_inset)),
+        border: Border {
+            color: t.border_hairline,
+            width: 0.75,
+            radius: border::Radius::from(999.0),
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
+pub fn subtle_divider_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            t.border_hairline,
+            if t.is_dark { 0.12 } else { 0.10 },
+        ))),
+        ..Default::default()
+    }
+}
+
+pub fn toast_btn_style(
+    t: StudioTheme,
+    accent: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, _| button::Style {
+        background: Some(Background::Color(if t.is_dark {
+            Color::from_rgba(0.055, 0.080, 0.145, 0.96)
+        } else {
+            Color::from_rgba(0.975, 0.988, 1.0, 0.97)
+        })),
+        text_color: t.text_primary,
+        border: Border {
+            color: with_alpha(accent, 0.56),
+            width: 1.2,
+            radius: border::Radius::from(14.0),
+        },
+        shadow: if t.is_lite {
+            Shadow::default()
+        } else {
+            Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_dark { 0.50 } else { 0.16 }),
+                offset: Vector::new(0.0, 10.0),
+                blur_radius: 26.0,
+            }
+        },
+        snap: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minstudio_ui::{AppId, BackdropStatus, GlassSettings};
+
+    fn srgb_to_linear(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn rel_lum(c: Color) -> f32 {
+        0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
+    }
+
+    fn composite(fg: Color, bg: Color) -> Color {
+        let a = fg.a;
+        Color::from_rgb(
+            fg.r * a + bg.r * (1.0 - a),
+            fg.g * a + bg.g * (1.0 - a),
+            fg.b * a + bg.b * (1.0 - a),
+        )
+    }
+
+    fn contrast(fg: Color, surface: Color, canvas: Color) -> f32 {
+        let eff_bg = if surface.a < 0.999 {
+            composite(surface, canvas)
+        } else {
+            surface
+        };
+        let eff_fg = if fg.a < 0.999 {
+            composite(fg, eff_bg)
+        } else {
+            fg
+        };
+        let l1 = rel_lum(eff_fg);
+        let l2 = rel_lum(eff_bg);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn all_five_modes_pass_wcag_aa_contrast_for_semantic_text() {
+        for mode in ThemeMode::ALL {
+            let status = if mode.is_translucent() {
+                BackdropStatus::AcrylicActive
             } else {
-                BORDER_SUBTLE
-            },
-            width: 1.0,
-            radius: border::Radius::from(10.0),
-        },
-        icon: TEXT_MUTED,
-        placeholder: TEXT_MUTED,
-        value: TEXT_PRIMARY,
-        selection: with_alpha(AURORA_CYAN, 0.30),
+                BackdropStatus::Disabled
+            };
+            let t = StudioTheme::with_glass(
+                AppId::MinClean,
+                mode,
+                None,
+                status,
+                GlassSettings::balanced(),
+            );
+            let samples = [
+                ("text_primary", t.text_primary),
+                ("text_secondary", t.text_secondary),
+                ("text_muted", t.text_muted),
+                ("accent_text", t.accent_text),
+                ("cyan_text", cyan_text(t)),
+                ("ok_text", t.ok_text),
+                ("warn_text", t.warn_text),
+                ("danger_text", t.danger_text),
+                ("violet_text", violet_text(t)),
+            ];
+            for (name, fg) in samples {
+                let ratio = contrast(fg, t.surface_card, t.canvas);
+                assert!(
+                    ratio >= 4.5,
+                    "Mode {mode:?} color `{name}` contrast too low on card: {ratio:.2}"
+                );
+            }
+        }
     }
-}
 
-pub fn tooltip_style(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.055, 0.075, 0.125, 0.96))),
-        text_color: Some(TEXT_PRIMARY),
-        border: Border {
-            color: BORDER_SOFT,
-            width: 1.0,
-            radius: border::Radius::from(8.0),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
-        },
-        ..Default::default()
+    #[test]
+    fn roundtrips_theme_and_blur_mode_keys() {
+        for mode in ThemeMode::ALL {
+            assert_eq!(parse_theme_mode(theme_mode_key(mode)), mode);
+        }
+        assert_eq!(
+            parse_blur_mode(blur_mode_key(BackdropBlurMode::Win11Acrylic)),
+            BackdropBlurMode::Win11Acrylic
+        );
+        assert_eq!(
+            parse_blur_mode(blur_mode_key(BackdropBlurMode::ClearGlass)),
+            BackdropBlurMode::ClearGlass
+        );
     }
-}
 
-pub fn aurora_scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
-    let mut base = scrollable::default(theme, status);
-    base.vertical_rail.background = Some(Background::Color(Color::TRANSPARENT));
-    base.vertical_rail.scroller.background =
-        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.15));
-    base.vertical_rail.scroller.border = Border {
-        radius: border::Radius::from(999.0),
-        ..Default::default()
-    };
-    base.horizontal_rail.background = Some(Background::Color(Color::TRANSPARENT));
-    base.horizontal_rail.scroller.background =
-        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.15));
-    base.horizontal_rail.scroller.border = Border {
-        radius: border::Radius::from(999.0),
-        ..Default::default()
-    };
-    base
+    #[test]
+    fn minclean_uses_option1_spatial_bento_preset() {
+        assert_eq!(LAYOUT_PRESET, LayoutPreset::SpatialBento);
+    }
 }

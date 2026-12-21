@@ -1,7 +1,6 @@
 use crate::i18n::{format_bytes, format_count, Lang};
 use crate::theme::{
-    aurora_ring_color, with_alpha, AURORA_AMBER, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET,
-    INTER_BOLD, INTER_MEDIUM, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    aurora_ring_color, theme_mode_id, with_alpha, DISPLAY_BOLD, INTER_MEDIUM, MONO_MEDIUM,
 };
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Path, Stroke, Text};
@@ -10,6 +9,7 @@ use minclean_core::scanner::arena::{FileArena, FLAG_DEV_ARTIFACT};
 use minclean_core::scanner::layout::{
     compute_sunburst, SunburstArc, RECT_FLAG_DEV_ARTIFACT, RECT_FLAG_DIR,
 };
+use minstudio_ui::StudioTheme;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -26,11 +26,11 @@ pub enum SunburstEvent {
 
 /// Shared color assignment between Sunburst wedges and the right-side Folder Breakdown list
 /// so rank N ALWAYS has the exact same jewel tone in both views!
-pub fn branch_color_for_rank(rank: usize, is_dev: bool) -> Color {
+pub fn branch_color_for_rank(rank: usize, is_dev: bool, t: StudioTheme) -> Color {
     if is_dev {
-        AURORA_AMBER
+        t.warn
     } else {
-        aurora_ring_color(rank)
+        aurora_ring_color(rank, t.is_dark)
     }
 }
 
@@ -48,6 +48,7 @@ struct SunburstKey {
     use_logical: bool,
     width: u32,
     height: u32,
+    theme_mode: u8,
 }
 
 #[derive(Default)]
@@ -72,6 +73,7 @@ pub struct StudioSunburst {
     pub drive_total_bytes: Option<u64>,
     pub drive_free_bytes: Option<u64>,
     pub can_zoom_out: bool,
+    pub theme: StudioTheme,
 }
 
 impl StudioSunburst {
@@ -92,6 +94,7 @@ impl StudioSunburst {
             use_logical: self.use_logical,
             width: bounds.width.round() as u32,
             height: bounds.height.round() as u32,
+            theme_mode: theme_mode_id(self.theme.palette.mode),
         };
 
         let mut data = state.layout.borrow_mut();
@@ -105,8 +108,11 @@ impl StudioSunburst {
         let mut depth1_rank = 0usize;
         for a in &raw_arcs {
             if a.depth == 1 {
-                let col =
-                    branch_color_for_rank(depth1_rank, (a.flags & RECT_FLAG_DEV_ARTIFACT) != 0);
+                let col = branch_color_for_rank(
+                    depth1_rank,
+                    (a.flags & RECT_FLAG_DEV_ARTIFACT) != 0,
+                    self.theme,
+                );
                 depth1_rank += 1;
                 branch_colors.insert(a.node_id, col);
             }
@@ -124,7 +130,7 @@ impl StudioSunburst {
                         .get(a.node_id as usize)
                         .map(|n| n.parent)
                         .unwrap_or(u32::MAX);
-                    let mut found = AURORA_CYAN;
+                    let mut found = self.theme.accent_from;
                     let mut guard = 0;
                     while cur != u32::MAX
                         && cur != self.root_id
@@ -325,35 +331,48 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         self.ensure_layout(state, bounds);
+        let t = self.theme;
         let (center, max_r, inner_hub, ring_w) = Self::geometry_params(bounds);
         let dial_inner = max_r * 0.93;
         let dial_outer = max_r * 0.99;
 
         // === LAYER 1: GPU-CACHED STATIC HALO + 120-TICK DIAL + LUMINOUS RINGS ===
         let base_geom = state.base_cache.draw(renderer, bounds.size(), |frame| {
-            for (offset_x, offset_y, col, rad_mult, alpha) in [
-                (max_r * 0.28, -max_r * 0.22, AURORA_CYAN, 0.92, 0.055),
-                (max_r * 0.22, max_r * 0.30, AURORA_EMERALD, 0.85, 0.045),
-                (-max_r * 0.30, max_r * 0.16, AURORA_VIOLET, 0.88, 0.050),
-            ] {
-                let halo_center = Point::new(center.x + offset_x, center.y + offset_y);
-                for step in 0..4 {
-                    let f = 1.0 - step as f32 * 0.2;
-                    let c = Path::circle(halo_center, max_r * rad_mult * f);
-                    frame.fill(&c, with_alpha(col, alpha * (0.4 + step as f32 * 0.2)));
+            if !t.is_lite {
+                let halo_scale = if t.is_dark { 1.0 } else { 0.42 };
+                for (offset_x, offset_y, col, rad_mult, alpha) in [
+                    (max_r * 0.28, -max_r * 0.22, t.accent_from, 0.92, 0.055),
+                    (max_r * 0.22, max_r * 0.30, t.accent_to, 0.85, 0.045),
+                    (-max_r * 0.30, max_r * 0.16, t.accent_lobe3, 0.88, 0.050),
+                ] {
+                    let halo_center = Point::new(center.x + offset_x, center.y + offset_y);
+                    for step in 0..4 {
+                        let f = 1.0 - step as f32 * 0.2;
+                        let c = Path::circle(halo_center, max_r * rad_mult * f);
+                        frame.fill(
+                            &c,
+                            with_alpha(col, alpha * halo_scale * (0.4 + step as f32 * 0.2)),
+                        );
+                    }
                 }
             }
+
+            let dial_ink = if t.is_dark {
+                Color::WHITE
+            } else {
+                Color::from_rgb(0.055, 0.145, 0.300)
+            };
 
             frame.stroke(
                 &Path::circle(center, dial_outer),
                 Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))
+                    .with_color(with_alpha(dial_ink, if t.is_dark { 0.12 } else { 0.20 }))
                     .with_width(1.0),
             );
             frame.stroke(
                 &Path::circle(center, dial_inner),
                 Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+                    .with_color(with_alpha(dial_ink, if t.is_dark { 0.07 } else { 0.12 }))
                     .with_width(1.0),
             );
 
@@ -365,16 +384,18 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                 let r1 = dial_outer;
                 let p0 = Point::new(center.x + ang.cos() * r0, center.y + ang.sin() * r0);
                 let p1 = Point::new(center.x + ang.cos() * r1, center.y + ang.sin() * r1);
+                let tick_alpha = if t.is_dark {
+                    if major { 0.26 } else { 0.09 }
+                } else if major {
+                    0.40
+                } else {
+                    0.16
+                };
                 frame.stroke(
                     &Path::line(p0, p1),
                     Stroke::default()
-                        .with_color(Color::from_rgba(
-                            1.0,
-                            1.0,
-                            1.0,
-                            if major { 0.22 } else { 0.08 },
-                        ))
-                        .with_width(if major { 1.2 } else { 0.8 }),
+                        .with_color(with_alpha(dial_ink, tick_alpha))
+                        .with_width(if major { 1.25 } else { 0.8 }),
                 );
             }
 
@@ -382,7 +403,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                 frame.stroke(
                     &Path::circle(center, inner_hub + d as f32 * ring_w),
                     Stroke::default()
-                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.045))
+                        .with_color(with_alpha(dial_ink, if t.is_dark { 0.055 } else { 0.10 }))
                         .with_width(1.0),
                 );
             }
@@ -400,18 +421,30 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
 
                 let r0 = inner_hub + (a.depth - 1) as f32 * ring_w + 2.5;
                 let r1 = inner_hub + a.depth as f32 * ring_w - 2.5;
-                let base_alpha = match a.depth {
-                    1 => 0.44,
-                    2 => 0.34,
-                    3 => 0.26,
-                    _ => 0.19,
+                let base_alpha = if t.is_dark {
+                    match a.depth {
+                        1 => 0.48,
+                        2 => 0.37,
+                        3 => 0.28,
+                        _ => 0.21,
+                    }
+                } else {
+                    match a.depth {
+                        1 => 0.68,
+                        2 => 0.54,
+                        3 => 0.42,
+                        _ => 0.30,
+                    }
                 };
                 let wedge = build_ring_wedge_path(center, r0, r1, s_a, e_a);
                 frame.fill(&wedge, with_alpha(ca.color, base_alpha));
                 frame.stroke(
                     &wedge,
                     Stroke::default()
-                        .with_color(with_alpha(ca.color, 0.65 - (a.depth - 1) as f32 * 0.1))
+                        .with_color(with_alpha(
+                            ca.color,
+                            (if t.is_dark { 0.68 } else { 0.85 }) - (a.depth - 1) as f32 * 0.10,
+                        ))
                         .with_width(1.1),
                 );
 
@@ -420,7 +453,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                     frame.stroke(
                         &accent_arc,
                         Stroke::default()
-                            .with_color(with_alpha(ca.color, 0.55))
+                            .with_color(with_alpha(ca.color, if t.is_dark { 0.62 } else { 0.80 }))
                             .with_width(2.0),
                     );
                 }
@@ -445,10 +478,10 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                     overlay.stroke(
                         &wedge,
                         Stroke::default()
-                            .with_color(with_alpha(ca.color, 0.40))
+                            .with_color(with_alpha(ca.color, 0.42))
                             .with_width(6.0),
                     );
-                    overlay.fill(&wedge, with_alpha(ca.color, 0.65));
+                    overlay.fill(&wedge, with_alpha(ca.color, if t.is_dark { 0.68 } else { 0.86 }));
                     overlay.stroke(
                         &wedge,
                         Stroke::default().with_color(ca.color).with_width(2.0),
@@ -466,17 +499,22 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             }
         }
 
-        // Frosted Midnight Center Hub
+        // Frosted Center Hub (adapts cleanly to dark & light modes for WCAG AAA typography)
         let hub_r = inner_hub - 5.0;
-        overlay.fill(
-            &Path::circle(center, hub_r),
-            Color::from_rgba(0.045, 0.062, 0.105, 0.96),
-        );
+        let hub_fill = if t.is_dark {
+            Color::from_rgba(0.045, 0.068, 0.120, 0.95)
+        } else {
+            Color::from_rgba(0.975, 0.988, 1.0, 0.95)
+        };
+        let hub_border = if t.is_dark {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.22)
+        } else {
+            Color::from_rgba(0.055, 0.165, 0.360, 0.22)
+        };
+        overlay.fill(&Path::circle(center, hub_r), hub_fill);
         overlay.stroke(
             &Path::circle(center, hub_r),
-            Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.13))
-                .with_width(1.2),
+            Stroke::default().with_color(hub_border).with_width(1.25),
         );
 
         let display_id = self
@@ -509,9 +547,9 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         };
 
         let ring_color = if ring_ratio > 0.88 && self.hovered_id.is_none() && self.root_id == 0 {
-            crate::theme::AURORA_CORAL
+            t.danger
         } else {
-            AURORA_CYAN
+            t.accent_from
         };
         let progress_arc = build_arc_stroke_path(
             center,
@@ -522,8 +560,8 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         overlay.stroke(
             &progress_arc,
             Stroke::default()
-                .with_color(with_alpha(ring_color, 0.78))
-                .with_width(2.5),
+                .with_color(with_alpha(ring_color, 0.86))
+                .with_width(2.6),
         );
 
         let raw_name = self.arena.node_name(display_id);
@@ -568,9 +606,9 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         };
 
         let name_color = if (node.flags & FLAG_DEV_ARTIFACT) != 0 {
-            AURORA_AMBER
+            t.warn_text
         } else {
-            TEXT_SECONDARY
+            t.text_secondary
         };
 
         overlay.fill_text(Text {
@@ -587,9 +625,9 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         overlay.fill_text(Text {
             content: format_bytes(bytes),
             position: Point::new(center.x, center.y + 1.0),
-            color: TEXT_PRIMARY,
+            color: t.text_primary,
             size: iced::Pixels((hub_r * 0.29).clamp(18.0, 30.0)),
-            font: INTER_BOLD,
+            font: MONO_MEDIUM,
             align_x: iced::widget::text::Alignment::Center,
             align_y: Alignment::Center.into(),
             ..Text::default()
@@ -598,7 +636,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         overlay.fill_text(Text {
             content: subtitle,
             position: Point::new(center.x, center.y + 26.0),
-            color: TEXT_MUTED,
+            color: t.text_muted,
             size: iced::Pixels(11.0),
             font: MONO_MEDIUM,
             align_x: iced::widget::text::Alignment::Center,
@@ -610,7 +648,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             overlay.fill_text(Text {
                 content: self.lang.t("↑ Lên cấp cha", "↑ Parent folder").to_string(),
                 position: Point::new(center.x, center.y + 44.0),
-                color: with_alpha(AURORA_CYAN, 0.82),
+                color: t.accent_text,
                 size: iced::Pixels(10.5),
                 font: INTER_MEDIUM,
                 align_x: iced::widget::text::Alignment::Center,
@@ -620,5 +658,230 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         }
 
         vec![base_geom, overlay.into_geometry()]
+    }
+}
+
+/// A single concentric luminous arc rendered inside [`OverviewSunburst`].
+#[derive(Debug, Clone)]
+pub struct OverviewRing {
+    /// Fill fraction (`0.0..=1.0`) around the concentric ring track.
+    pub fraction: f32,
+    /// Start offset in turns (`0.0..1.0`, measured clockwise from 12 o'clock).
+    pub start_turn: f32,
+    /// Primary Mint Cleanse / semantic ring stroke color.
+    pub color: Color,
+}
+
+/// MinDesign v3.2 Option 1 (Spatial Bento) — Signature 120-Tick Radial Sunburst
+/// storage/reclaimable overview dial in Mint Cleanse (`#14B8A6 -> #34D399 -> #38BDF8`)
+/// with tabular `JetBrains Mono` center readout.
+pub struct OverviewSunburst<Message> {
+    pub rings: Vec<OverviewRing>,
+    pub center_value: String,
+    pub center_label: String,
+    pub center_meta: Option<String>,
+    pub theme: StudioTheme,
+    pub on_press: Option<Message>,
+}
+
+impl<Message: Clone> canvas::Program<Message> for OverviewSunburst<Message> {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
+            if cursor.position_in(bounds).is_some() {
+                if let Some(ref msg) = self.on_press {
+                    return Some(Action::publish(msg.clone()).and_capture());
+                }
+            }
+        }
+        None
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.on_press.is_some() && cursor.position_in(bounds).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let t = self.theme;
+        let mut frame = Frame::new(renderer, bounds.size());
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+        let max_r = (bounds.width.min(bounds.height) * 0.45).max(58.0);
+        let dial_inner = max_r * 0.92;
+        let dial_outer = max_r * 0.99;
+        let inner_hub = max_r * 0.40;
+        let ring_outer_limit = max_r * 0.87;
+
+        // Ambient Mint Cleanse aurora glow behind dial (skipped in Optical Lite)
+        if !t.is_lite {
+            let halo_scale = if t.is_dark { 1.0 } else { 0.36 };
+            for (ox, oy, col, rm, alpha) in [
+                (max_r * 0.22, -max_r * 0.18, t.accent_from, 0.90, 0.055),
+                (-max_r * 0.20, max_r * 0.22, t.accent_to, 0.84, 0.045),
+                (max_r * 0.14, max_r * 0.24, t.accent_lobe3, 0.82, 0.045),
+            ] {
+                let hc = Point::new(center.x + ox, center.y + oy);
+                for step in 0..4 {
+                    let f = 1.0 - step as f32 * 0.2;
+                    frame.fill(
+                        &Path::circle(hc, max_r * rm * f),
+                        with_alpha(col, alpha * halo_scale * (0.4 + step as f32 * 0.2)),
+                    );
+                }
+            }
+        }
+
+        // 120-Tick Radial Precision Dial
+        let dial_ink = if t.is_dark {
+            Color::WHITE
+        } else {
+            Color::from_rgb(0.055, 0.145, 0.300)
+        };
+        frame.stroke(
+            &Path::circle(center, dial_outer),
+            Stroke::default()
+                .with_color(with_alpha(dial_ink, if t.is_dark { 0.10 } else { 0.18 }))
+                .with_width(1.0),
+        );
+        let ticks = 120usize;
+        for i in 0..ticks {
+            let ang = (i as f32 / ticks as f32) * TAU - FRAC_PI_2;
+            let major = i % 10 == 0;
+            let r0 = if major { dial_inner - 2.5 } else { dial_inner + 1.5 };
+            let r1 = dial_outer;
+            let p0 = Point::new(center.x + ang.cos() * r0, center.y + ang.sin() * r0);
+            let p1 = Point::new(center.x + ang.cos() * r1, center.y + ang.sin() * r1);
+            let tick_alpha = if t.is_dark {
+                if major { 0.28 } else { 0.09 }
+            } else if major {
+                0.42
+            } else {
+                0.15
+            };
+            frame.stroke(
+                &Path::line(p0, p1),
+                Stroke::default()
+                    .with_color(with_alpha(dial_ink, tick_alpha))
+                    .with_width(if major { 1.25 } else { 0.8 }),
+            );
+        }
+
+        // Concentric rounded-cap luminous Mint Cleanse rings
+        let count = self.rings.len().clamp(1, 4);
+        let usable_span = (ring_outer_limit - inner_hub - 8.0).max(20.0);
+        let step = usable_span / count as f32;
+        let stroke_w = (step * 0.56).clamp(7.0, 14.0);
+
+        for (idx, ring) in self.rings.iter().take(4).enumerate() {
+            let radius = ring_outer_limit - step * (idx as f32 + 0.5);
+            // Subtle recessed circular track
+            frame.stroke(
+                &Path::circle(center, radius),
+                Stroke::default()
+                    .with_color(with_alpha(dial_ink, if t.is_dark { 0.075 } else { 0.11 }))
+                    .with_width(stroke_w),
+            );
+
+            let frac = ring.fraction.clamp(0.0, 0.96);
+            if frac > 0.008 {
+                let start_a = -FRAC_PI_2 + ring.start_turn * TAU;
+                let end_a = start_a + (frac * TAU).max(0.12);
+                let arc_path = build_arc_stroke_path(center, radius, start_a, end_a);
+                if !t.is_lite {
+                    frame.stroke(
+                        &arc_path,
+                        Stroke::default()
+                            .with_color(with_alpha(ring.color, if t.is_dark { 0.22 } else { 0.16 }))
+                            .with_width(stroke_w + 6.0)
+                            .with_line_cap(canvas::LineCap::Round),
+                    );
+                }
+                frame.stroke(
+                    &arc_path,
+                    Stroke::default()
+                        .with_color(with_alpha(ring.color, if t.is_dark { 0.94 } else { 0.88 }))
+                        .with_width(stroke_w)
+                        .with_line_cap(canvas::LineCap::Round),
+                );
+            }
+        }
+
+        // Frosted Center Telemetry Hub
+        let hub_r = inner_hub - 3.0;
+        let hub_fill = if t.is_dark {
+            Color::from_rgba(0.042, 0.066, 0.120, 0.92)
+        } else {
+            Color::from_rgba(0.975, 0.990, 1.0, 0.94)
+        };
+        let hub_border = if t.is_dark {
+            with_alpha(t.accent_from, 0.34)
+        } else {
+            Color::from_rgba(0.055, 0.165, 0.360, 0.22)
+        };
+        frame.fill(&Path::circle(center, hub_r), hub_fill);
+        frame.stroke(
+            &Path::circle(center, hub_r),
+            Stroke::default().with_color(hub_border).with_width(1.25),
+        );
+
+        let val_size = (hub_r * 0.34).clamp(18.0, 30.0);
+        frame.fill_text(Text {
+            content: self.center_value.clone(),
+            position: Point::new(center.x, center.y - 8.0),
+            color: t.text_primary,
+            size: iced::Pixels(val_size),
+            font: MONO_MEDIUM,
+            align_x: iced::widget::text::Alignment::Center,
+            align_y: Alignment::Center.into(),
+            ..Text::default()
+        });
+
+        frame.fill_text(Text {
+            content: self.center_label.clone(),
+            position: Point::new(center.x, center.y + 18.0),
+            color: t.text_secondary,
+            size: iced::Pixels(10.5),
+            font: DISPLAY_BOLD,
+            align_x: iced::widget::text::Alignment::Center,
+            align_y: Alignment::Center.into(),
+            ..Text::default()
+        });
+
+        if let Some(ref meta) = self.center_meta {
+            frame.fill_text(Text {
+                content: meta.clone(),
+                position: Point::new(center.x, center.y + 34.0),
+                color: t.accent_text,
+                size: iced::Pixels(9.5),
+                font: MONO_MEDIUM,
+                align_x: iced::widget::text::Alignment::Center,
+                align_y: Alignment::Center.into(),
+                ..Text::default()
+            });
+        }
+
+        vec![frame.into_geometry()]
     }
 }

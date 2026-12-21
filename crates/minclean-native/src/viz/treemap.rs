@@ -1,7 +1,6 @@
 use crate::i18n::format_bytes;
 use crate::theme::{
-    category_color, with_alpha, AURORA_AMBER, AURORA_CYAN, INTER_MEDIUM, INTER_SEMIBOLD,
-    MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    category_color, theme_mode_id, with_alpha, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
 };
 use iced::border;
 use iced::mouse;
@@ -11,6 +10,7 @@ use minclean_core::scanner::arena::FileArena;
 use minclean_core::scanner::layout::{
     compute_treemap, TreemapRect, RECT_FLAG_CONTAINER, RECT_FLAG_DEV_ARTIFACT, RECT_FLAG_DIR,
 };
+use minstudio_ui::StudioTheme;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -27,6 +27,7 @@ pub struct StudioTreemap {
     pub root_id: u32,
     pub use_logical: bool,
     pub hovered_id: Option<u32>,
+    pub theme: StudioTheme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,6 +38,7 @@ struct TreemapKey {
     use_logical: bool,
     width: u32,
     height: u32,
+    theme_mode: u8,
 }
 
 #[derive(Default)]
@@ -54,7 +56,14 @@ pub struct TreemapCanvasState {
 }
 
 impl TreemapCanvasState {
-    fn ensure_rects(&self, arena: &Arc<FileArena>, root_id: u32, bounds: Rectangle, use_logical: bool) {
+    fn ensure_rects(
+        &self,
+        arena: &Arc<FileArena>,
+        root_id: u32,
+        bounds: Rectangle,
+        use_logical: bool,
+        theme_mode: u8,
+    ) {
         let key = TreemapKey {
             arena_ptr: Arc::as_ptr(arena) as usize,
             arena_gen: arena.generation,
@@ -62,6 +71,7 @@ impl TreemapCanvasState {
             use_logical,
             width: bounds.width.round() as u32,
             height: bounds.height.round() as u32,
+            theme_mode,
         };
         let mut data = self.layout.borrow_mut();
         if data.key == key {
@@ -101,7 +111,13 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<TreemapEvent>> {
-        state.ensure_rects(&self.arena, self.root_id, bounds, self.use_logical);
+        state.ensure_rects(
+            &self.arena,
+            self.root_id,
+            bounds,
+            self.use_logical,
+            theme_mode_id(self.theme.palette.mode),
+        );
         let pos = cursor.position_in(bounds);
 
         match event {
@@ -159,13 +175,30 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        state.ensure_rects(&self.arena, self.root_id, bounds, self.use_logical);
+        let t = self.theme;
+        state.ensure_rects(
+            &self.arena,
+            self.root_id,
+            bounds,
+            self.use_logical,
+            theme_mode_id(t.palette.mode),
+        );
 
-        // === LAYER 1: GPU-CACHED STATIC TREEMAP TILES ===
+        // === LAYER 1: GPU-CACHED STATIC 2.5D CUSHION TREEMAP TILES ===
         let base_geom = state.base_cache.draw(renderer, bounds.size(), |frame| {
-            frame.fill(
-                &Path::rounded_rectangle(Point::ORIGIN, bounds.size(), border::Radius::from(14.0)),
-                Color::from_rgb(0.035, 0.047, 0.086),
+            let canvas_bg = if t.is_dark {
+                Color::from_rgba(0.032, 0.048, 0.090, if t.is_translucent { 0.64 } else { 0.94 })
+            } else {
+                Color::from_rgba(0.885, 0.928, 0.985, if t.is_translucent { 0.68 } else { 0.94 })
+            };
+            let bg_path =
+                Path::rounded_rectangle(Point::ORIGIN, bounds.size(), border::Radius::from(16.0));
+            frame.fill(&bg_path, canvas_bg);
+            frame.stroke(
+                &bg_path,
+                Stroke::default()
+                    .with_color(t.border_hairline)
+                    .with_width(1.0),
             );
 
             let data = state.layout.borrow();
@@ -184,18 +217,22 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     frame.fill(
                         &box_path,
                         if is_dev {
-                            with_alpha(AURORA_AMBER, 0.10)
+                            with_alpha(t.warn, if t.is_dark { 0.14 } else { 0.16 })
+                        } else if t.is_dark {
+                            Color::from_rgba(0.068, 0.092, 0.152, 0.88)
                         } else {
-                            Color::from_rgba(0.068, 0.090, 0.145, 0.85)
+                            Color::from_rgba(0.968, 0.984, 1.0, 0.90)
                         },
                     );
                     frame.stroke(
                         &box_path,
                         Stroke::default()
                             .with_color(if is_dev {
-                                with_alpha(AURORA_AMBER, 0.45)
+                                with_alpha(t.warn, 0.52)
+                            } else if t.is_dark {
+                                Color::from_rgba(1.0, 1.0, 1.0, 0.14)
                             } else {
-                                Color::from_rgba(1.0, 1.0, 1.0, 0.11)
+                                Color::from_rgba(0.055, 0.165, 0.360, 0.20)
                             })
                             .with_width(1.0),
                     );
@@ -224,7 +261,11 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         frame.fill_text(Text {
                             content: clipped,
                             position: Point::new(origin.x + 7.0, origin.y + 8.5),
-                            color: if is_dev { AURORA_AMBER } else { TEXT_SECONDARY },
+                            color: if is_dev {
+                                t.warn_text
+                            } else {
+                                t.text_secondary
+                            },
                             size: iced::Pixels(10.5),
                             font: INTER_SEMIBOLD,
                             align_y: Alignment::Center.into(),
@@ -235,24 +276,55 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 }
 
                 let base = if is_dev {
-                    AURORA_AMBER
+                    t.warn
                 } else {
-                    category_color(r.category)
+                    category_color(r.category, t.is_dark)
                 };
                 let tile_path = Path::rounded_rectangle(origin, Size::new(w, h), radius);
 
-                let grad = canvas::gradient::Linear::new(
-                    origin,
-                    Point::new(origin.x + w, origin.y + h),
-                )
-                .add_stop(0.0, with_alpha(base, 0.46))
-                .add_stop(
-                    1.0,
-                    with_alpha(
-                        Color::from_rgb(base.r * 0.35, base.g * 0.35, base.b * 0.45),
-                        0.72,
-                    ),
-                );
+                // 2.5D Cushion gradient tuned for WCAG AA >= 4.5:1 tile label legibility in both dark & light modes
+                let grad = if t.is_dark {
+                    canvas::gradient::Linear::new(origin, Point::new(origin.x + w, origin.y + h))
+                        .add_stop(
+                            0.0,
+                            Color::from_rgba(
+                                base.r * 0.56 + 0.04,
+                                base.g * 0.56 + 0.05,
+                                base.b * 0.56 + 0.08,
+                                0.86,
+                            ),
+                        )
+                        .add_stop(
+                            1.0,
+                            Color::from_rgba(
+                                base.r * 0.24 + 0.02,
+                                base.g * 0.24 + 0.03,
+                                base.b * 0.30 + 0.06,
+                                0.92,
+                            ),
+                        )
+                } else {
+                    // Luminous frosted pastel cushion for crisp dark ink typography (>= 9:1 contrast)
+                    canvas::gradient::Linear::new(origin, Point::new(origin.x + w, origin.y + h))
+                        .add_stop(
+                            0.0,
+                            Color::from_rgba(
+                                0.84 + base.r * 0.16,
+                                0.86 + base.g * 0.14,
+                                0.90 + base.b * 0.10,
+                                0.96,
+                            ),
+                        )
+                        .add_stop(
+                            1.0,
+                            Color::from_rgba(
+                                0.66 + base.r * 0.30,
+                                0.69 + base.g * 0.28,
+                                0.74 + base.b * 0.24,
+                                0.96,
+                            ),
+                        )
+                };
                 frame.fill(&tile_path, grad);
 
                 if w > 18.0 && h > 14.0 {
@@ -262,7 +334,12 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                             Point::new(origin.x + w - 5.0, origin.y + 1.2),
                         ),
                         Stroke::default()
-                            .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
+                            .with_color(Color::from_rgba(
+                                1.0,
+                                1.0,
+                                1.0,
+                                if t.is_dark { 0.22 } else { 0.75 },
+                            ))
                             .with_width(1.0),
                     );
                 }
@@ -270,8 +347,8 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 frame.stroke(
                     &tile_path,
                     Stroke::default()
-                        .with_color(with_alpha(base, 0.36))
-                        .with_width(0.9),
+                        .with_color(with_alpha(base, if t.is_dark { 0.45 } else { 0.55 }))
+                        .with_width(0.95),
                 );
 
                 if w >= 74.0 && h >= 28.0 {
@@ -290,7 +367,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     frame.fill_text(Text {
                         content: clipped,
                         position: Point::new(origin.x + 7.0, origin.y + 7.0),
-                        color: TEXT_PRIMARY,
+                        color: t.text_primary,
                         size: iced::Pixels(11.0),
                         font: INTER_MEDIUM,
                         ..Text::default()
@@ -305,7 +382,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         frame.fill_text(Text {
                             content: format_bytes(sz),
                             position: Point::new(origin.x + 7.0, origin.y + 22.0),
-                            color: Color::from_rgba(0.95, 0.96, 0.99, 0.72),
+                            color: t.text_secondary,
                             size: iced::Pixels(10.0),
                             font: MONO_MEDIUM,
                             ..Text::default()
@@ -328,10 +405,12 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 let radius = border::Radius::from(if is_container { 8.0 } else { 6.0 });
                 let box_path = Path::rounded_rectangle(origin, Size::new(w, h), radius);
 
-                overlay.fill(&box_path, with_alpha(AURORA_CYAN, 0.16));
+                overlay.fill(&box_path, with_alpha(t.accent_from, 0.20));
                 overlay.stroke(
                     &box_path,
-                    Stroke::default().with_color(AURORA_CYAN).with_width(2.0),
+                    Stroke::default()
+                        .with_color(t.accent_from)
+                        .with_width(2.2),
                 );
 
                 // Floating glass tooltip for any hovered tile (especially helpful for small/nested tiles!)
@@ -352,8 +431,9 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     };
                     let line2 = format!("{} · {pct:.1}%", format_bytes(sz));
 
-                    let tip_w = ((line1.chars().count().max(line2.chars().count()) as f32) * 6.8 + 24.0)
-                        .clamp(140.0, 300.0);
+                    let tip_w =
+                        ((line1.chars().count().max(line2.chars().count()) as f32) * 6.8 + 24.0)
+                            .clamp(140.0, 300.0);
                     let tip_h = 44.0_f32;
                     let anchor = cursor
                         .position_in(bounds)
@@ -369,19 +449,26 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     let tip_path = Path::rounded_rectangle(
                         Point::new(tx, ty),
                         Size::new(tip_w, tip_h),
-                        border::Radius::from(9.0),
+                        border::Radius::from(10.0),
                     );
-                    overlay.fill(&tip_path, Color::from_rgba(0.04, 0.055, 0.10, 0.95));
+                    overlay.fill(
+                        &tip_path,
+                        if t.is_dark {
+                            Color::from_rgba(0.042, 0.062, 0.115, 0.96)
+                        } else {
+                            Color::from_rgba(0.975, 0.988, 1.0, 0.97)
+                        },
+                    );
                     overlay.stroke(
                         &tip_path,
                         Stroke::default()
-                            .with_color(with_alpha(AURORA_CYAN, 0.55))
-                            .with_width(1.1),
+                            .with_color(t.accent_border)
+                            .with_width(1.2),
                     );
                     overlay.fill_text(Text {
                         content: line1,
                         position: Point::new(tx + 10.0, ty + 14.0),
-                        color: TEXT_PRIMARY,
+                        color: t.text_primary,
                         size: iced::Pixels(11.5),
                         font: INTER_SEMIBOLD,
                         align_y: Alignment::Center.into(),
@@ -390,7 +477,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     overlay.fill_text(Text {
                         content: line2,
                         position: Point::new(tx + 10.0, ty + 31.0),
-                        color: TEXT_MUTED,
+                        color: t.text_secondary,
                         size: iced::Pixels(10.5),
                         font: MONO_MEDIUM,
                         align_y: Alignment::Center.into(),

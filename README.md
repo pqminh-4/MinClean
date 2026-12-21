@@ -1,4 +1,4 @@
-# MinClean v0.4 — Studio Aurora (100% Pure Rust Native)
+# MinClean v0.5 — VisionOS Spatial Bento (100% Pure Rust Native)
 
 **1-Second NTFS `$MFT` Disk Intelligence, System/GPU Cleaner & Developer Hygiene Suite for Windows** — rendered natively on the GPU with **Iced 0.14 (`wgpu` DirectX 12)**, **Zero WebView2**, **Zero Electron**, **Zero JavaScript**.
 
@@ -18,7 +18,7 @@
 
 Grab the latest Windows x64 installer or portable executable from the [GitHub Releases](https://github.com/pqminh-4/MinClean/releases) page:
 
-- **Installer**: `MinClean_0.4.0_Native_x64-setup.exe`
+- **Installer**: `MinClean_0.5.0_Native_x64-setup.exe`
 - **Portable**: `MinClean.exe`
 - **Signed Manifest**: `latest.json` + `latest.json.sig` (Ed25519 + BLAKE3)
 
@@ -36,10 +36,10 @@ cargo run -p minclean-native
 cargo build --release -p minclean-native -p minclean-setup -p minclean-release
 
 # Pack 100% Pure-Rust Studio Aurora Windows Setup Installer (LZMA2 + BLAKE3)
-target\release\minclean-release.exe pack --version 0.4.0 --stub target\release\minclean-setup.exe --payload target\release\MinClean.exe --out target\release\bundle\MinClean_0.4.0_Native_x64-setup.exe
+target\release\minclean-release.exe pack --version 0.5.0 --stub target\release\minclean-setup.exe --payload target\release\MinClean.exe --out target\release\bundle\MinClean_0.5.0_Native_x64-setup.exe
 
 # Sign a Release Locally (requires MINCLEAN_SIGNING_KEY env var)
-target\release\minclean-release.exe sign --version 0.4.0 --installer target\release\bundle\MinClean_0.4.0_Native_x64-setup.exe --portable target\release\MinClean.exe --out-dir release_out
+target\release\minclean-release.exe sign --version 0.5.0 --installer target\release\bundle\MinClean_0.5.0_Native_x64-setup.exe --portable target\release\MinClean.exe --out-dir release_out
 ```
 
 ## Signed Auto-Update (GitHub Releases)

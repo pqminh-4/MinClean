@@ -1,8 +1,7 @@
 use crate::i18n::{format_bytes, format_duration, Lang};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, DISPLAY_SEMIBOLD, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
 };
 use crate::views;
 use crate::viz::sunburst::SunburstEvent;
@@ -10,11 +9,15 @@ use crate::viz::treemap::TreemapEvent;
 use iced::border;
 use iced::event::{self, Event, Status};
 use iced::keyboard::{self, key::Named, Key};
+use iced::mouse;
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, scrollable, space, stack, text,
-    tooltip,
+    button, column, container, image, mouse_area, opaque, row, scrollable, slider, space, stack,
+    text, tooltip,
 };
-use iced::{window, Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme};
+use iced::{
+    window, Alignment, Background, Border, Color, Element, Length, Padding, Point, Size,
+    Subscription, Task, Theme,
+};
 use minclean_core::audit::{self, AuditEntry};
 use minclean_core::cleaner::{
     self, CleanOutcome, CleanerTargetDto, DeleteMode, DevArtifactDto, GlobalDevCacheDto,
@@ -28,19 +31,24 @@ use minclean_core::uninstaller::{
     self, InstalledAppDto, LeftoverScanReport, RegBackupInfo,
 };
 use minclean_core::updater::{self, InstallKind, UpdateDownloadProgress, UpdateInfo};
+use minstudio_ui::chrome::minstudio_logo;
+use minstudio_ui::dock::{
+    bottom_action_dock, left_floating_dock, spatial_shell, DockItem, FloatingDockState,
+    SpatialShellProps,
+};
+use minstudio_ui::theme::{
+    badge_pill_style, close_btn_style, ghost_btn_style, header_pill_style, topbar_style,
+};
+use minstudio_ui::widgets::{h_divider, keycap, v_divider};
+use minstudio_ui::{
+    apply_window_backdrop_with_blur, AppId, BackdropBlurMode, BackdropStatus, GlassSettings,
+    StudioTheme, ThemeMode, DOCK_METRICS,
+};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-type NavRailSpec = (
-    NavTab,
-    Color,
-    fn(f32, Color) -> iced::widget::svg::Svg<'static>,
-    &'static str,
-    &'static str,
-);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -140,13 +148,29 @@ pub struct Toast {
 
 #[derive(Clone)]
 pub enum Message {
-    // Window chrome & keyboard
+    // Window chrome, VisionOS Glass & keyboard
     TitleBarPress,
     ResizeWindow(window::Direction),
     MinimizeWindow,
     ToggleMaximizeWindow,
     CloseWindow,
-    ApplyWin11Chrome(Option<window::Id>),
+    BackdropUpdated(BackdropStatus),
+    NoOp,
+    ToggleThemeMode,
+    SetThemeMode(ThemeMode),
+    DockHover(bool),
+    ToggleDockPin,
+    ToggleGlassSettings,
+    SetGlassPreset(GlassSettings),
+    SetBackdropFrost(f32),
+    SetMenuExpandedFrost(f32),
+    SetBlurMode(BackdropBlurMode),
+    PersistSettings,
+    TogglePalette,
+    CursorMoved(Point),
+    CursorLeft,
+    WindowResized(Size),
+    Tick(f32),
     KeyEscape,
     KeyZoomOut,
     KeyRefresh,
@@ -169,7 +193,6 @@ pub enum Message {
     PickScanFolder,
     ScanFolderPicked(Option<String>),
     CancelScan,
-    TickProgress,
     ScanCompleted(u64, Result<Arc<FileArena>, String>),
     SetVizMode(VizMode),
     ToggleUseLogical,
@@ -287,6 +310,17 @@ pub struct MinCleanApp {
     pub busy_label: String,
     last_title_click: Option<Instant>,
 
+    // MinDesign v3.1 VisionOS Theme, DWM Backdrop, Glass Clarity & Floating Dock
+    pub theme_mode: ThemeMode,
+    pub backdrop: BackdropStatus,
+    pub glass: GlassSettings,
+    pub dock: FloatingDockState,
+    pub glass_settings_open: bool,
+    pub palette_open: bool,
+    phase: f32,
+    cursor_norm: [f32; 2],
+    window_size: Size,
+
     // Analyzer
     pub arena: Option<Arc<FileArena>>,
     pub current_node_id: u32,
@@ -391,6 +425,17 @@ impl MinCleanApp {
             target
         };
 
+        let initial_mode = theme::parse_theme_mode(&saved.theme_mode);
+        let initial_glass = GlassSettings {
+            backdrop_frost: (saved.backdrop_frost_pct as f32 / 100.0).clamp(0.0, 1.0),
+            menu_expanded_frost: (saved.menu_expanded_frost_pct as f32 / 100.0).clamp(0.65, 0.98),
+            blur_mode: theme::parse_blur_mode(&saved.blur_mode),
+        };
+        let mut initial_dock = theme::LAYOUT_PRESET.initial_dock_state();
+        if saved.dock_pinned && !initial_dock.pinned {
+            initial_dock = FloatingDockState::new(true);
+        }
+
         let mut app = Self {
             lang: Lang::from_code(&saved.lang),
             active_tab: NavTab::Analyzer,
@@ -403,6 +448,16 @@ impl MinCleanApp {
             busy_modal: false,
             busy_label: String::new(),
             last_title_click: None,
+
+            theme_mode: initial_mode,
+            backdrop: BackdropStatus::Disabled,
+            glass: initial_glass,
+            dock: initial_dock,
+            glass_settings_open: false,
+            palette_open: false,
+            phase: 0.0,
+            cursor_norm: [-1.0, -1.0],
+            window_size: Size::new(1360.0, 840.0),
 
             arena: None,
             current_node_id: 0,
@@ -480,7 +535,11 @@ impl MinCleanApp {
             update_error: None,
         };
 
-        let chrome_task = window::latest().map(Message::ApplyWin11Chrome);
+        let backdrop_task = apply_window_backdrop_with_blur(
+            initial_mode,
+            initial_glass.blur_mode,
+            Message::BackdropUpdated,
+        );
         let drives_task = Task::perform(
             async {
                 tokio::task::spawn_blocking(platform::list_drives)
@@ -511,11 +570,11 @@ impl MinCleanApp {
             async {
                 let _ = tokio::task::spawn_blocking(updater::cleanup_stale_update_artifacts).await;
             },
-            |_| Message::ApplyWin11Chrome(None),
+            |_| Message::NoOp,
         );
 
         let mut boot_tasks = vec![
-            chrome_task,
+            backdrop_task,
             drives_task,
             quick_junk_task,
             global_dev_task,
@@ -529,6 +588,16 @@ impl MinCleanApp {
         }
 
         (app, Task::batch(boot_tasks))
+    }
+
+    pub fn current_theme(&self) -> StudioTheme {
+        StudioTheme::with_glass(
+            AppId::MinClean,
+            self.theme_mode,
+            None,
+            self.backdrop,
+            self.glass,
+        )
     }
 
     fn persist_settings(&self) {
@@ -548,46 +617,49 @@ impl MinCleanApp {
             auto_check_updates: self.auto_check_updates,
             last_update_check_ts: self.last_update_check_ts,
             skipped_version: self.skipped_version.clone(),
+            theme_mode: theme::theme_mode_key(self.theme_mode).to_string(),
+            blur_mode: theme::blur_mode_key(self.glass.blur_mode).to_string(),
+            backdrop_frost_pct: (self.glass.backdrop_frost * 100.0).round().clamp(0.0, 100.0) as u8,
+            menu_expanded_frost_pct: (self.glass.menu_expanded_frost * 100.0)
+                .round()
+                .clamp(65.0, 98.0) as u8,
+            dock_pinned: self.dock.pinned,
         };
         let _ = settings::save_settings(&s);
     }
 
     pub fn title(&self) -> String {
-        "MinClean — Studio Aurora".to_string()
+        format!("MinClean — {}", self.theme_mode.short_label())
     }
 
     pub fn theme(&self) -> Theme {
-        theme::aurora_theme()
+        self.current_theme().iced_theme()
+    }
+
+    pub fn style(&self, _theme: &Theme) -> iced::theme::Style {
+        self.current_theme().application_style()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let key_sub = event::listen_with(|ev, status, _win_id| {
-            if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = ev {
-                if matches!(key, Key::Named(Named::Escape)) {
-                    return Some(Message::KeyEscape);
-                }
-                if status == Status::Ignored {
-                    if matches!(key, Key::Named(Named::F5)) {
-                        return Some(Message::KeyRefresh);
-                    }
-                    if matches!(key, Key::Named(Named::Backspace))
-                        || (modifiers.alt() && matches!(key, Key::Named(Named::ArrowLeft)))
-                    {
-                        return Some(Message::KeyZoomOut);
-                    }
-                }
-            }
-            None
-        });
-
-        if self.scanning || self.dedup_scanning || self.update_downloading {
-            Subscription::batch([
-                key_sub,
-                iced::time::every(Duration::from_millis(65)).map(|_| Message::TickProgress),
-            ])
+        let is_lite = self.theme_mode.is_lite();
+        let events = if is_lite {
+            event::listen_with(listen_events_lite)
         } else {
-            key_sub
-        }
+            event::listen_with(listen_events_full)
+        };
+
+        let needs_progress = self.scanning || self.dedup_scanning || self.update_downloading;
+        let timer = if self.dock.is_animating() {
+            iced::time::every(Duration::from_millis(16)).map(|_| Message::Tick(0.016))
+        } else if !is_lite {
+            iced::time::every(Duration::from_millis(33)).map(|_| Message::Tick(0.033))
+        } else if needs_progress {
+            iced::time::every(Duration::from_millis(65)).map(|_| Message::Tick(0.065))
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch([events, timer])
     }
 
     fn push_toast(
@@ -712,16 +784,131 @@ impl MinCleanApp {
                 self.persist_settings();
                 window::latest().and_then(window::close)
             }
-            Message::ApplyWin11Chrome(Some(id)) => window::run(id, |win| {
-                apply_windows11_dwm_chrome(win);
-            })
-            .discard(),
-            Message::ApplyWin11Chrome(None) => Task::none(),
+            Message::BackdropUpdated(status) => {
+                self.backdrop = status;
+                Task::none()
+            }
+            Message::NoOp => Task::none(),
+            Message::ToggleThemeMode => {
+                self.theme_mode = self.theme_mode.next();
+                self.persist_settings();
+                apply_window_backdrop_with_blur(
+                    self.theme_mode,
+                    self.glass.blur_mode,
+                    Message::BackdropUpdated,
+                )
+            }
+            Message::SetThemeMode(mode) => {
+                self.theme_mode = mode;
+                self.persist_settings();
+                apply_window_backdrop_with_blur(
+                    self.theme_mode,
+                    self.glass.blur_mode,
+                    Message::BackdropUpdated,
+                )
+            }
+            Message::DockHover(hovered) => {
+                self.dock.set_hovered(hovered);
+                Task::none()
+            }
+            Message::ToggleDockPin => {
+                self.dock.toggle_pin();
+                self.persist_settings();
+                Task::none()
+            }
+            Message::ToggleGlassSettings => {
+                // Appearance & Glass Effects live inside Settings tab
+                self.glass_settings_open = false;
+                self.palette_open = false;
+                self.active_tab = NavTab::Settings;
+                Task::none()
+            }
+            Message::SetGlassPreset(preset) => {
+                self.glass = preset;
+                self.persist_settings();
+                apply_window_backdrop_with_blur(
+                    self.theme_mode,
+                    self.glass.blur_mode,
+                    Message::BackdropUpdated,
+                )
+            }
+            Message::SetBackdropFrost(val) => {
+                self.glass = self.glass.with_backdrop_frost(val);
+                Task::none()
+            }
+            Message::SetMenuExpandedFrost(val) => {
+                self.glass = self.glass.with_menu_expanded_frost(val);
+                Task::none()
+            }
+            Message::SetBlurMode(blur_mode) => {
+                self.glass.blur_mode = blur_mode;
+                self.persist_settings();
+                apply_window_backdrop_with_blur(
+                    self.theme_mode,
+                    self.glass.blur_mode,
+                    Message::BackdropUpdated,
+                )
+            }
+            Message::PersistSettings => {
+                self.persist_settings();
+                Task::none()
+            }
+            Message::TogglePalette => {
+                if self.busy_modal {
+                    return Task::none();
+                }
+                self.palette_open = !self.palette_open;
+                if self.palette_open {
+                    self.glass_settings_open = false;
+                }
+                Task::none()
+            }
+            Message::CursorMoved(pos) => {
+                self.cursor_norm = [
+                    (pos.x / self.window_size.width.max(1.0)).clamp(0.0, 1.0),
+                    (pos.y / self.window_size.height.max(1.0)).clamp(0.0, 1.0),
+                ];
+                Task::none()
+            }
+            Message::CursorLeft => {
+                self.cursor_norm = [-1.0, -1.0];
+                Task::none()
+            }
+            Message::WindowResized(size) => {
+                self.window_size = size;
+                Task::none()
+            }
+            Message::Tick(dt) => {
+                self.dock.tick(dt);
+                if !self.theme_mode.is_lite() {
+                    self.phase += dt;
+                }
+                if self.scanning {
+                    if let Ok(g) = self.scan_progress_shared.lock() {
+                        self.scan_progress = g.clone();
+                    }
+                }
+                if self.dedup_scanning {
+                    if let Ok(g) = self.dedup_progress_shared.lock() {
+                        self.dedup_progress = g.clone();
+                    }
+                }
+                if self.update_downloading {
+                    if let Ok(g) = self.update_progress_shared.lock() {
+                        self.update_progress = g.clone();
+                    }
+                }
+                Task::none()
+            }
             Message::KeyEscape => {
                 if self.busy_modal {
                     return Task::none();
                 }
-                if self.update_modal_open && !self.update_downloading {
+                if self.palette_open {
+                    self.palette_open = false;
+                } else if self.glass_settings_open {
+                    self.glass_settings_open = false;
+                } else if self.update_modal_open && !self.update_downloading {
                     self.update_modal_open = false;
                 } else if self.pending_confirm.is_some() {
                     self.pending_confirm = None;
@@ -759,6 +946,8 @@ impl MinCleanApp {
             Message::SetTab(tab) => {
                 self.active_tab = tab;
                 self.context_node_id = None;
+                self.palette_open = false;
+                self.glass_settings_open = false;
                 match tab {
                     NavTab::Uninstaller if self.installed_apps.is_empty() && !self.uninst_loading => {
                         return self.update(Message::RefreshInstalledApps);
@@ -894,24 +1083,6 @@ impl MinCleanApp {
             Message::CancelScan => {
                 self.scan_cancel.store(true, Ordering::SeqCst);
                 self.scanning = false;
-                Task::none()
-            }
-            Message::TickProgress => {
-                if self.scanning {
-                    if let Ok(g) = self.scan_progress_shared.lock() {
-                        self.scan_progress = g.clone();
-                    }
-                }
-                if self.dedup_scanning {
-                    if let Ok(g) = self.dedup_progress_shared.lock() {
-                        self.dedup_progress = g.clone();
-                    }
-                }
-                if self.update_downloading {
-                    if let Ok(g) = self.update_progress_shared.lock() {
-                        self.update_progress = g.clone();
-                    }
-                }
                 Task::none()
             }
             Message::ScanCompleted(gen, res) => {
@@ -2316,271 +2487,26 @@ impl MinCleanApp {
 
     pub fn view(&self) -> Element<'_, Message> {
         let l = self.lang;
+        let t = self.current_theme();
+        let is_vi = matches!(l, Lang::Vi);
+        let cyan = theme::cyan_graphic(t);
+        let violet = theme::violet_graphic(t);
 
-        // === 1. ULTRA-SLIM STUDIO AURORA ICON RAIL (62px) WITH TOOLTIPS ===
-        let nav_items: [NavRailSpec; 5] = [
-            (
-                NavTab::Analyzer,
-                AURORA_CYAN,
-                icons::drive,
-                "Phân tích Ổ đĩa ($MFT)",
-                "Disk Analyzer ($MFT)",
-            ),
-            (
-                NavTab::Cleaner,
-                AURORA_EMERALD,
-                icons::sparkles,
-                "Dọn rác Hệ thống & GPU",
-                "System & GPU Cleaner",
-            ),
-            (
-                NavTab::Dev,
-                AURORA_AMBER,
-                icons::terminal,
-                "Dọn Dự án Lập trình",
-                "Developer Hygiene",
-            ),
-            (
-                NavTab::Dedup,
-                AURORA_VIOLET,
-                icons::dedup,
-                "Tìm File Trùng BLAKE3",
-                "BLAKE3 Duplicate Finder",
-            ),
-            (
-                NavTab::Uninstaller,
-                AURORA_CORAL,
-                icons::uninstall,
-                "Gỡ Cài Đặt Sạch Tàn Dư",
-                "Deep Uninstaller",
-            ),
-        ];
-
-        let mut rail_icons = column![].spacing(10).align_x(Alignment::Center);
-        for (tab, accent, icon_fn, tip_vi, tip_en) in nav_items {
-            let active = self.active_tab == tab;
-            let btn = tooltip(
-                button(icon_fn(19.0, if active { accent } else { TEXT_SECONDARY }))
-                    .width(Length::Fixed(42.0))
-                    .height(Length::Fixed(42.0))
-                    .padding(11)
-                    .style(theme::nav_icon_btn(active, accent))
-                    .on_press(Message::SetTab(tab)),
-                container(text(l.t(tip_vi, tip_en)).size(11.5).font(INTER_MEDIUM))
-                    .padding([5, 10])
-                    .style(theme::tooltip_style),
-                tooltip::Position::Right,
-            )
-            .gap(8.0);
-
-            let indicator = container(space::horizontal())
-                .width(Length::Fixed(3.0))
-                .height(Length::Fixed(if active { 22.0 } else { 0.0 }))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(accent)),
-                    border: Border {
-                        radius: border::Radius::from(999.0),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-
-            rail_icons = rail_icons.push(
-                row![
-                    space::horizontal().width(Length::Fixed(10.0)),
-                    btn,
-                    space::horizontal(),
-                    indicator
-                ]
-                .width(Length::Fill)
-                .align_y(Alignment::Center),
-            );
-        }
-
-        let settings_btn = tooltip(
-            button(icons::settings(
-                19.0,
-                if self.active_tab == NavTab::Settings {
-                    AURORA_CYAN
-                } else {
-                    TEXT_SECONDARY
-                },
-            ))
-            .width(Length::Fixed(42.0))
-            .height(Length::Fixed(42.0))
-            .padding(11)
-            .style(theme::nav_icon_btn(
-                self.active_tab == NavTab::Settings,
-                AURORA_CYAN,
-            ))
-            .on_press(Message::SetTab(NavTab::Settings)),
-            container(
-                text(l.t("Nhật ký An toàn & Cài đặt", "Safety Audit & Settings"))
-                    .size(11.5)
-                    .font(INTER_MEDIUM),
-            )
-            .padding([5, 10])
-            .style(theme::tooltip_style),
-            tooltip::Position::Right,
-        )
-        .gap(8.0);
-
-        let left_rail = container(
-            column![
-                container(text("•••").size(13).color(TEXT_MUTED))
-                    .padding([16, 0])
-                    .center_x(Length::Fill),
-                space::vertical(),
-                rail_icons,
-                space::vertical(),
-                tooltip(
-                    button(
-                        text(l.code())
-                            .size(10.5)
-                            .font(MONO_MEDIUM)
-                            .color(TEXT_SECONDARY)
-                            .width(Length::Fill)
-                            .align_x(Alignment::Center)
-                    )
-                    .width(Length::Fixed(42.0))
-                    .padding([6, 0])
-                    .style(theme::ghost_pill_btn)
-                    .on_press(Message::ToggleLang),
-                    container(
-                        text(l.t("Đổi ngôn ngữ (VI/EN)", "Switch Language (VI/EN)"))
-                            .size(11.5)
-                            .font(INTER_MEDIUM),
-                    )
-                    .padding([5, 10])
-                    .style(theme::tooltip_style),
-                    tooltip::Position::Right,
-                )
-                .gap(8.0),
-                settings_btn,
-            ]
-            .spacing(10)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 14.0,
-                left: 0.0,
-            })
-            .align_x(Alignment::Center)
-            .height(Length::Fill),
-        )
-        .width(Length::Fixed(62.0))
-        .height(Length::Fill)
-        .style(theme::rail_style);
-
-        // === 2. FLOATING ROUNDED STUDIO AURORA TOP PILL HEADER (SUPPORTS ALL DRIVES) ===
-        let mut drive_pills = row![].spacing(6).align_y(Alignment::Center);
-        for d in &self.drives {
-            let is_active_drive = self
-                .arena
-                .as_ref()
-                .map(|a| {
-                    a.is_drive_root()
-                        && a.root_path.eq_ignore_ascii_case(&d.letter)
-                })
-                .unwrap_or(false);
-            let dot = container(space::horizontal())
-                .width(Length::Fixed(6.5))
-                .height(Length::Fixed(6.5))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(if is_active_drive {
-                        AURORA_CYAN
-                    } else {
-                        TEXT_MUTED
-                    })),
-                    border: Border {
-                        radius: border::Radius::from(999.0),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-            let pill = button(
-                row![
-                    dot,
-                    text(format!("{} {}", d.letter, format_media_label(d.media_type)))
-                        .size(11.5)
-                        .font(INTER_MEDIUM)
-                        .color(if is_active_drive {
-                            TEXT_PRIMARY
-                        } else {
-                            TEXT_SECONDARY
-                        }),
-                    text(format_bytes(d.total_bytes))
-                        .size(11)
-                        .font(MONO_MEDIUM)
-                        .color(TEXT_MUTED),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 11])
-            .style(theme::drive_pill_btn(is_active_drive))
-            .on_press_maybe((!self.scanning).then(|| Message::StartScan(d.root_path.clone())));
-
-            drive_pills = drive_pills.push(pill);
-        }
-
-        let drives_strip = scrollable(drive_pills)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(3).scroller_width(3),
-            ))
-            .style(theme::aurora_scrollable_style);
-
-        let mft_pill: Element<'_, Message> = if self.elevation.is_elevated {
-            let timing = self
-                .arena
-                .as_ref()
-                .map(|a| format!(" · {}", format_duration(a.elapsed_ms)))
-                .unwrap_or_default();
-            container(
-                row![
-                    icons::zap(12.5, AURORA_EMERALD),
-                    text(format!("MFT TURBO{timing}"))
-                        .size(11)
-                        .font(MONO_MEDIUM)
-                        .color(AURORA_EMERALD),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 12])
-            .style(theme::pill_badge_style(AURORA_EMERALD))
-            .into()
-        } else {
-            button(
-                row![
-                    icons::shield(13.0, AURORA_AMBER),
-                    text(l.t("Bật MFT Turbo (Admin)", "Enable MFT Turbo (Admin)"))
-                        .size(11.5)
-                        .font(INTER_SEMIBOLD),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 12])
-            .style(theme::accent_soft_btn(AURORA_AMBER))
-            .on_press(Message::TriggerElevate)
-            .into()
-        };
-
+        // === 1. DETACHED BORDERLESS SPATIAL BENTO HEADER CAPSULES (MINDESIGN v3.2) ===
         let update_pill: Element<'_, Message> = if let Some(ref info) = self.update_available {
             tooltip(
                 button(
                     row![
-                        icons::update_up(13.0, AURORA_EMERALD),
+                        icons::update_up(12.5, t.ok),
                         text(format!("v{}", info.version))
-                            .size(11.5)
+                            .size(10.5)
                             .font(MONO_MEDIUM),
                     ]
-                    .spacing(5)
+                    .spacing(4)
                     .align_y(Alignment::Center),
                 )
-                .padding([6, 11])
-                .style(theme::accent_soft_btn(AURORA_EMERALD))
+                .padding([3, 8])
+                .style(theme::accent_soft_btn(t, t.ok, t.ok_text))
                 .on_press(Message::OpenUpdateModal),
                 container(
                     text(format!(
@@ -2591,7 +2517,7 @@ impl MinCleanApp {
                     .size(11),
                 )
                 .padding([4, 8])
-                .style(theme::tooltip_style),
+                .style(theme::tooltip_style(t)),
                 tooltip::Position::Bottom,
             )
             .into()
@@ -2599,59 +2525,291 @@ impl MinCleanApp {
             space::horizontal().width(Length::Fixed(0.0)).into()
         };
 
-        let header_content = row![
-            icons::brand_orb(26.0),
-            text("MinClean")
-                .size(15)
-                .font(INTER_BOLD)
-                .color(TEXT_PRIMARY),
-            space::horizontal().width(Length::Fixed(6.0)),
-            container(drives_strip).max_width(500.0),
-            tooltip(
-                button(icons::folder(14.0, TEXT_SECONDARY))
-                    .padding([6, 8])
-                    .style(theme::ghost_pill_btn)
-                    .on_press_maybe((!self.scanning).then_some(Message::PickScanFolder)),
-                container(text(l.t("Quét thư mục tùy chọn", "Scan Custom Folder")).size(11))
-                    .padding([4, 8])
-                    .style(theme::tooltip_style),
-                tooltip::Position::Bottom,
-            ),
-            mft_pill,
-            update_pill,
-            mouse_area(
-                space::horizontal()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(36.0))
+        // Cluster 1 (Left): Brand + Version Floating Capsule
+        let brand_pill = mouse_area(
+            container(
+                row![
+                    minstudio_logo(20.0),
+                    text("MinClean")
+                        .font(DISPLAY_SEMIBOLD)
+                        .size(13.0)
+                        .color(t.text_primary),
+                    container(
+                        text(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .font(MONO_MEDIUM)
+                            .size(9.5)
+                            .color(t.accent_text)
+                    )
+                    .padding(Padding::from([2, 7]))
+                    .style(badge_pill_style(
+                        t.accent_soft,
+                        t.accent_border,
+                        t.accent_text
+                    )),
+                    update_pill,
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
             )
-            .on_press(Message::TitleBarPress),
+            .padding(Padding::from([5, 11]))
+            .style(header_pill_style(t)),
+        )
+        .on_press(Message::TitleBarPress);
+
+        // Cluster 2 (Center): Detached Floating Drive Volumes + Custom Folder + NTFS $MFT Pill
+        let mut drive_pills = row![].spacing(5).align_y(Alignment::Center);
+        for d in &self.drives {
+            let is_active_drive = self
+                .arena
+                .as_ref()
+                .map(|a| a.is_drive_root() && a.root_path.eq_ignore_ascii_case(&d.letter))
+                .unwrap_or(false);
+            let dot_col = if is_active_drive {
+                t.accent_from
+            } else {
+                t.text_muted
+            };
+            let dot = container(space::horizontal())
+                .width(Length::Fixed(6.0))
+                .height(Length::Fixed(6.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dot_col)),
+                    border: Border {
+                        radius: border::Radius::from(999.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            let vol_name = if d.label.is_empty() {
+                format_media_label(d.media_type).to_string()
+            } else {
+                let short_lbl: String = d.label.chars().take(10).collect();
+                format!("{short_lbl} {}", format_media_label(d.media_type))
+            };
+            let pill = button(
+                row![
+                    dot,
+                    text(format!("{} {vol_name}", d.letter))
+                        .size(11.0)
+                        .font(INTER_MEDIUM)
+                        .color(if is_active_drive {
+                            t.text_primary
+                        } else {
+                            t.text_secondary
+                        }),
+                    text(format_bytes(d.total_bytes))
+                        .size(10.5)
+                        .font(MONO_MEDIUM)
+                        .color(if is_active_drive {
+                            t.accent_text
+                        } else {
+                            t.text_muted
+                        }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 9])
+            .style(theme::drive_pill_btn(t, is_active_drive))
+            .on_press_maybe((!self.scanning).then(|| Message::StartScan(d.root_path.clone())));
+
+            drive_pills = drive_pills.push(pill);
+        }
+
+        let drives_strip: Element<'_, Message> = if self.drives.is_empty() {
+            text(l.t("Đang quét ổ đĩa...", "Scanning volumes..."))
+                .size(10.5)
+                .font(MONO_MEDIUM)
+                .color(t.text_muted)
+                .into()
+        } else {
+            scrollable(drive_pills)
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(2).scroller_width(2),
+                ))
+                .style(theme::scrollable_style(t))
+                .into()
+        };
+
+        let mft_header_pill: Element<'_, Message> = if self.elevation.is_elevated {
+            let label = self
+                .arena
+                .as_ref()
+                .map(|a| format!("{} MFT", format_duration(a.elapsed_ms)))
+                .unwrap_or_else(|| "MFT 1s".to_string());
             row![
-                button(icons::minimize(13.0, TEXT_SECONDARY))
-                    .padding([7, 9])
-                    .style(theme::win_control_btn(false))
+                icons::zap(11.5, t.ok),
+                text(label).size(10.5).font(MONO_MEDIUM).color(t.ok_text),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            button(
+                row![
+                    icons::zap(11.5, t.warn),
+                    text(l.t("MFT Admin", "Admin MFT"))
+                        .size(10.5)
+                        .font(INTER_SEMIBOLD),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(theme::accent_soft_btn(t, t.warn, t.warn_text))
+            .on_press(Message::TriggerElevate)
+            .into()
+        };
+
+        let center_pill = container(
+            row![
+                container(drives_strip).max_width(470.0),
+                tooltip(
+                    button(icons::folder(13.0, t.text_secondary))
+                        .padding([4, 7])
+                        .style(ghost_btn_style(t, false, 999.0))
+                        .on_press_maybe((!self.scanning).then_some(Message::PickScanFolder)),
+                    container(text(l.t("Quét thư mục tùy chọn", "Scan Custom Folder")).size(11))
+                        .padding([4, 8])
+                        .style(theme::tooltip_style(t)),
+                    tooltip::Position::Bottom,
+                ),
+                v_divider(t, 16.0),
+                mft_header_pill,
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([4, 10]))
+        .style(header_pill_style(t));
+
+        // Cluster 3 (Right): Safety Kernel ON + Lang + Glass + Window Controls Floating Capsule
+        let right_pill = container(
+            row![
+                button(
+                    row![
+                        icons::shield(12.0, t.ok),
+                        text(l.t("An toàn ON", "Safety Kernel ON"))
+                            .size(10.5)
+                            .font(INTER_SEMIBOLD),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                )
+                .padding(Padding::from([4, 9]))
+                .style(theme::accent_soft_btn(t, t.ok, t.ok_text))
+                .on_press(Message::SetTab(NavTab::Settings)),
+                button(text(l.code()).font(MONO_MEDIUM).size(10.5))
+                    .padding(Padding::from([4, 8]))
+                    .style(ghost_btn_style(t, true, 999.0))
+                    .on_press(Message::ToggleLang),
+                v_divider(t, 15.0),
+                button(text("–").font(INTER_MEDIUM).size(12.0))
+                    .padding(Padding::from([3, 8]))
+                    .style(ghost_btn_style(t, false, 999.0))
                     .on_press(Message::MinimizeWindow),
-                button(icons::maximize(12.5, TEXT_SECONDARY))
-                    .padding([7, 9])
-                    .style(theme::win_control_btn(false))
+                button(text("□").font(INTER_MEDIUM).size(10.5))
+                    .padding(Padding::from([4, 8]))
+                    .style(ghost_btn_style(t, false, 999.0))
                     .on_press(Message::ToggleMaximizeWindow),
-                button(icons::close(13.0, TEXT_SECONDARY))
-                    .padding([7, 9])
-                    .style(theme::win_control_btn(true))
+                button(text("✕").font(INTER_MEDIUM).size(11.0))
+                    .padding(Padding::from([4, 8]))
+                    .style(close_btn_style(t))
                     .on_press(Message::CloseWindow),
             ]
-            .spacing(2)
+            .spacing(5)
             .align_y(Alignment::Center),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+        )
+        .padding(Padding::from([4, 7]))
+        .style(header_pill_style(t));
 
-        let top_header = container(header_content)
-            .width(Length::Fill)
-            .padding([7, 14])
-            .style(theme::header_pill_bar_style);
+        let drag_left = mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::TitleBarPress);
+        let drag_right = mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::TitleBarPress);
 
-        // === 3. ACTIVE WORKSPACE VIEW ===
-        let body_view: Element<'_, Message> = match self.active_tab {
+        let header_height = DOCK_METRICS.header_height.max(t.palette.titlebar_height);
+        let header: Element<'_, Message> = container(
+            row![brand_pill, drag_left, center_pill, drag_right, right_pill]
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(header_height))
+        .padding(Padding {
+            top: 10.0,
+            right: 14.0,
+            bottom: 4.0,
+            left: 14.0,
+        })
+        .style(topbar_style(t))
+        .into();
+
+        // === 2. VISIONOS LEFT HOVER-EXPAND FLOATING PILL DOCK (60px -> 208px + Dense Expanded Frost) ===
+        let dock_items = vec![
+            DockItem {
+                label: l.t("Phân tích ổ đĩa", "Disk Analyzer"),
+                sublabel: Some("$MFT 1s Scan"),
+                monogram: "AN",
+                accent: t.accent_from,
+                active: self.active_tab == NavTab::Analyzer,
+                on_press: Message::SetTab(NavTab::Analyzer),
+            },
+            DockItem {
+                label: l.t("Dọn rác hệ thống", "System Cleaner"),
+                sublabel: Some("Cache & GPU"),
+                monogram: "CL",
+                accent: t.ok,
+                active: self.active_tab == NavTab::Cleaner,
+                on_press: Message::SetTab(NavTab::Cleaner),
+            },
+            DockItem {
+                label: l.t("Dọn dự án Dev", "Dev Hygiene"),
+                sublabel: Some("node_modules / target"),
+                monogram: "DV",
+                accent: t.warn,
+                active: self.active_tab == NavTab::Dev,
+                on_press: Message::SetTab(NavTab::Dev),
+            },
+            DockItem {
+                label: l.t("Chống trùng lặp", "BLAKE3 Dedupe"),
+                sublabel: Some("SIMD Hash"),
+                monogram: "DD",
+                accent: violet,
+                active: self.active_tab == NavTab::Dedup,
+                on_press: Message::SetTab(NavTab::Dedup),
+            },
+            DockItem {
+                label: l.t("Gỡ cài đặt sạch", "Uninstaller"),
+                sublabel: Some("Deep Leftovers"),
+                monogram: "UN",
+                accent: t.danger,
+                active: self.active_tab == NavTab::Uninstaller,
+                on_press: Message::SetTab(NavTab::Uninstaller),
+            },
+            DockItem {
+                label: l.t("Cài đặt & Kính", "Settings & Glass"),
+                sublabel: Some("Audit & Clarity"),
+                monogram: "ST",
+                accent: cyan,
+                active: self.active_tab == NavTab::Settings,
+                on_press: Message::SetTab(NavTab::Settings),
+            },
+        ];
+
+        let left_dock = left_floating_dock(
+            t,
+            self.dock,
+            dock_items,
+            is_vi,
+            Message::DockHover(true),
+            Message::DockHover(false),
+            Message::ToggleDockPin,
+        );
+
+        // === 3. ACTIVE SPATIAL BENTO WORKSPACE VIEW ===
+        let main_content: Element<'_, Message> = match self.active_tab {
             NavTab::Analyzer => views::analyzer::view(self),
             NavTab::Cleaner => views::cleaner::view(self),
             NavTab::Dev => views::dev_hygiene::view(self),
@@ -2660,19 +2818,53 @@ impl MinCleanApp {
             NavTab::Settings => views::settings::view(self),
         };
 
-        let right_workspace = column![top_header, body_view]
-            .spacing(16)
-            .padding([12, 20])
-            .width(Length::Fill)
-            .height(Length::Fill);
+        // === 4. BOTTOM FLOATING ACTION DOCK (MFT Status + 5 ThemeModes + Live Glass Settings + Ctrl+K) ===
+        let mft_dock_label = if let Some(ref ar) = self.arena {
+            format!(
+                "{} · {}",
+                if ar.scan_mode == minclean_core::scanner::arena::ScanMode::NtfsMft {
+                    "NTFS $MFT"
+                } else {
+                    "Win32 Fast"
+                },
+                format_duration(ar.elapsed_ms)
+            )
+        } else if self.elevation.is_elevated {
+            "NTFS $MFT · 1s".to_string()
+        } else {
+            l.t("An toàn · Win32", "Safe · Win32").to_string()
+        };
 
-        let base_shell = container(row![left_rail, right_workspace].height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::root_bg_style);
+        let bottom_row = row![
+            container(
+                text(mft_dock_label)
+                    .font(MONO_MEDIUM)
+                    .size(10.5)
+                    .color(t.accent_text)
+            )
+            .padding(Padding::from([4, 10]))
+            .style(badge_pill_style(
+                t.accent_soft,
+                t.accent_border,
+                t.accent_text
+            )),
+            v_divider(t, 18.0),
+            button(text("Ctrl+K").font(MONO_MEDIUM).size(10.5))
+                .padding(Padding::from([5, 10]))
+                .style(theme::cta_btn(t))
+                .on_press(Message::TogglePalette),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
 
-        // === 4. LAYERED OVERLAYS (ALL OPAQUE SO CLICKS NEVER BLEED THROUGH!) ===
-        let mut layers: Vec<Element<'_, Message>> = vec![base_shell.into()];
+        let bottom_dock = Some(bottom_action_dock(t, bottom_row));
+
+        // === 6. ELEVATED MODALS & POPOVERS (Z3 — Theme & Glass live inside Settings tab) ===
+        let mut overlay_layers: Vec<Element<'_, Message>> = Vec::new();
+
+        if self.palette_open {
+            overlay_layers.push(self.view_command_palette(t));
+        }
 
         if let Some(nid) = self.context_node_id {
             if let Some(ref ar) = self.arena {
@@ -2681,115 +2873,123 @@ impl MinCleanApp {
                     let name = ar.node_name(nid).to_string();
                     let sz = n.effective_size(self.use_logical);
                     let ctx_card = opaque(
-                        container(
-                            column![
-                                row![
-                                    column![
-                                        text(name).size(15).font(INTER_BOLD).color(TEXT_PRIMARY),
-                                        text(path.clone())
-                                            .size(11)
+                        mouse_area(
+                            container(
+                                column![
+                                    row![
+                                        column![
+                                            text(name)
+                                                .size(15)
+                                                .font(INTER_BOLD)
+                                                .color(t.text_primary),
+                                            text(path.clone())
+                                                .size(11)
+                                                .font(MONO_MEDIUM)
+                                                .color(t.text_muted),
+                                        ]
+                                        .spacing(3)
+                                        .width(Length::Fill),
+                                        text(format_bytes(sz))
+                                            .size(14)
                                             .font(MONO_MEDIUM)
-                                            .color(TEXT_MUTED),
+                                            .color(theme::cyan_text(t)),
+                                        button(icons::close(14.0, t.text_secondary))
+                                            .padding(6)
+                                            .style(theme::icon_action_btn(t, false))
+                                            .on_press(Message::CloseNodeContext),
                                     ]
-                                    .spacing(3)
-                                    .width(Length::Fill),
-                                    text(format_bytes(sz))
-                                        .size(14)
-                                        .font(MONO_MEDIUM)
-                                        .color(AURORA_CYAN),
-                                    button(icons::close(14.0, TEXT_SECONDARY))
-                                        .padding(6)
-                                        .style(theme::win_control_btn(false))
-                                        .on_press(Message::CloseNodeContext),
-                                ]
-                                .spacing(12)
-                                .align_y(Alignment::Center),
-                                row![
-                                    if n.is_dir() {
-                                        Element::from(
-                                            button(
-                                                text(l.t("Phóng to", "Zoom In"))
-                                                    .size(12)
-                                                    .font(INTER_MEDIUM),
+                                    .spacing(12)
+                                    .align_y(Alignment::Center),
+                                    row![
+                                        if n.is_dir() {
+                                            Element::from(
+                                                button(
+                                                    text(l.t("Phóng to", "Zoom In"))
+                                                        .size(12)
+                                                        .font(INTER_MEDIUM),
+                                                )
+                                                .padding([8, 14])
+                                                .style(theme::accent_soft_btn(
+                                                    t,
+                                                    cyan,
+                                                    theme::cyan_text(t),
+                                                ))
+                                                .on_press(Message::NavigateNode(nid)),
                                             )
-                                            .padding([8, 14])
-                                            .style(theme::accent_soft_btn(AURORA_CYAN))
-                                            .on_press(Message::NavigateNode(nid)),
+                                        } else {
+                                            space::horizontal().width(Length::Fixed(0.0)).into()
+                                        },
+                                        button(
+                                            text(l.t("Mở Explorer", "Open Explorer"))
+                                                .size(12)
+                                                .font(INTER_MEDIUM),
                                         )
-                                    } else {
-                                        space::horizontal().width(Length::Fixed(0.0)).into()
-                                    },
-                                    button(
-                                        text(l.t("Mở Explorer", "Open Explorer"))
-                                            .size(12)
-                                            .font(INTER_MEDIUM),
-                                    )
-                                    .padding([8, 14])
-                                    .style(theme::ghost_pill_btn)
-                                    .on_press(Message::OpenInExplorer(path.clone())),
-                                    button(
-                                        text(l.t("Mở Terminal", "Terminal"))
-                                            .size(12)
-                                            .font(INTER_MEDIUM),
-                                    )
-                                    .padding([8, 14])
-                                    .style(theme::ghost_pill_btn)
-                                    .on_press(Message::OpenInTerminal(path.clone())),
-                                    button(
-                                        text(l.t("Sao chép đường dẫn", "Copy Path"))
-                                            .size(12)
-                                            .font(INTER_MEDIUM),
-                                    )
-                                    .padding([8, 14])
-                                    .style(theme::ghost_pill_btn)
-                                    .on_press(Message::CopyPath(path)),
-                                    space::horizontal(),
-                                    button(text("Recycle Bin").size(12).font(INTER_SEMIBOLD))
                                         .padding([8, 14])
-                                        .style(theme::accent_soft_btn(AURORA_AMBER))
-                                        .on_press(Message::RequestDeleteNode(nid, false)),
-                                    button(
-                                        text(l.t("Xóa vĩnh viễn", "Permanent"))
-                                            .size(12)
-                                            .font(INTER_SEMIBOLD),
-                                    )
-                                    .padding([8, 14])
-                                    .style(theme::danger_cta_btn)
-                                    .on_press(Message::RequestDeleteNode(nid, true)),
+                                        .style(theme::ghost_pill_btn(t))
+                                        .on_press(Message::OpenInExplorer(path.clone())),
+                                        button(
+                                            text(l.t("Mở Terminal", "Terminal"))
+                                                .size(12)
+                                                .font(INTER_MEDIUM),
+                                        )
+                                        .padding([8, 14])
+                                        .style(theme::ghost_pill_btn(t))
+                                        .on_press(Message::OpenInTerminal(path.clone())),
+                                        button(
+                                            text(l.t("Sao chép đường dẫn", "Copy Path"))
+                                                .size(12)
+                                                .font(INTER_MEDIUM),
+                                        )
+                                        .padding([8, 14])
+                                        .style(theme::ghost_pill_btn(t))
+                                        .on_press(Message::CopyPath(path)),
+                                        space::horizontal(),
+                                        button(text("Recycle Bin").size(12).font(INTER_SEMIBOLD))
+                                            .padding([8, 14])
+                                            .style(theme::accent_soft_btn(t, t.warn, t.warn_text))
+                                            .on_press(Message::RequestDeleteNode(nid, false)),
+                                        button(
+                                            text(l.t("Xóa vĩnh viễn", "Permanent"))
+                                                .size(12)
+                                                .font(INTER_SEMIBOLD),
+                                        )
+                                        .padding([8, 14])
+                                        .style(theme::danger_cta_btn(t))
+                                        .on_press(Message::RequestDeleteNode(nid, true)),
+                                    ]
+                                    .spacing(8)
+                                    .align_y(Alignment::Center),
                                 ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                            ]
-                            .spacing(16),
+                                .spacing(16),
+                            )
+                            .max_width(700.0)
+                            .padding(20)
+                            .style(theme::modal_card_style(t)),
                         )
-                        .max_width(700.0)
-                        .padding(20)
-                        .style(theme::modal_card_style),
+                        .on_press(Message::NoOp),
                     );
 
-                    layers.push(
-                        opaque(
-                            mouse_area(
-                                container(ctx_card)
-                                    .width(Length::Fill)
-                                    .height(Length::Fill)
-                                    .center_x(Length::Fill)
-                                    .center_y(Length::Fill)
-                                    .style(theme::modal_backdrop_style),
-                            )
-                            .on_press(Message::CloseNodeContext),
-                        ),
-                    );
+                    overlay_layers.push(opaque(
+                        mouse_area(
+                            container(ctx_card)
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .center_x(Length::Fill)
+                                .center_y(Length::Fill)
+                                .style(theme::modal_backdrop_style(t)),
+                        )
+                        .on_press(Message::CloseNodeContext),
+                    ));
                 }
             }
         }
 
         if let Some(modal) = views::uninstaller::leftover_modal(self) {
-            layers.push(modal);
+            overlay_layers.push(modal);
         }
 
         if let Some(modal) = views::update_modal::view(self) {
-            layers.push(modal);
+            overlay_layers.push(modal);
         }
 
         if let Some(ref confirm) = self.pending_confirm {
@@ -2887,61 +3087,63 @@ impl MinCleanApp {
             };
 
             let card = opaque(
-                container(
-                    column![
-                        text(title).size(15).font(INTER_BOLD).color(TEXT_PRIMARY),
-                        text(detail).size(12).font(MONO_MEDIUM).color(TEXT_SECONDARY),
-                        container(text(warn_banner).size(12).color(if permanent {
-                            AURORA_CORAL
-                        } else {
-                            AURORA_EMERALD
-                        }))
-                        .width(Length::Fill)
-                        .padding([10, 14])
-                        .style(theme::aurora_card_accent(if permanent {
-                            AURORA_CORAL
-                        } else {
-                            AURORA_EMERALD
-                        })),
-                        row![
-                            space::horizontal(),
-                            button(text(l.t("Hủy", "Cancel")).size(12.5).font(INTER_MEDIUM))
-                                .padding([8, 16])
-                                .style(theme::ghost_pill_btn)
-                                .on_press(Message::CancelConfirm),
-                            button(text(l.t("Xác nhận", "Confirm")).size(12.5).font(INTER_BOLD))
-                                .padding([8, 20])
-                                .style(if permanent {
-                                    theme::danger_cta_btn
-                                        as fn(&Theme, button::Status) -> button::Style
-                                } else {
-                                    theme::aurora_cta_btn
-                                })
-                                .on_press(Message::ConfirmExecute),
+                mouse_area(
+                    container(
+                        column![
+                            text(title).size(15).font(INTER_BOLD).color(t.text_primary),
+                            text(detail).size(12).font(MONO_MEDIUM).color(t.text_secondary),
+                            container(text(warn_banner).size(12).color(if permanent {
+                                t.danger_text
+                            } else {
+                                t.ok_text
+                            }))
+                            .width(Length::Fill)
+                            .padding([10, 14])
+                            .style(theme::card_accent_style(
+                                t,
+                                if permanent { t.danger } else { t.ok }
+                            )),
+                            row![
+                                space::horizontal(),
+                                button(text(l.t("Hủy", "Cancel")).size(12.5).font(INTER_MEDIUM))
+                                    .padding([8, 16])
+                                    .style(theme::ghost_pill_btn(t))
+                                    .on_press(Message::CancelConfirm),
+                                button(text(l.t("Xác nhận", "Confirm")).size(12.5).font(INTER_BOLD))
+                                    .padding([8, 20])
+                                    .style(move |th, st| {
+                                        if permanent {
+                                            theme::danger_cta_btn(t)(th, st)
+                                        } else {
+                                            theme::cta_btn(t)(th, st)
+                                        }
+                                    })
+                                    .on_press(Message::ConfirmExecute),
+                            ]
+                            .spacing(10),
                         ]
-                        .spacing(10),
-                    ]
-                    .spacing(14),
+                        .spacing(14),
+                    )
+                    .max_width(500.0)
+                    .padding(22)
+                    .style(theme::modal_card_style(t)),
                 )
-                .max_width(500.0)
-                .padding(22)
-                .style(theme::modal_card_style),
+                .on_press(Message::NoOp),
             );
 
-            layers.push(opaque(
+            overlay_layers.push(opaque(
                 mouse_area(
                     container(card)
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .center_x(Length::Fill)
                         .center_y(Length::Fill)
-                        .style(theme::modal_backdrop_style),
+                        .style(theme::modal_backdrop_style(t)),
                 )
                 .on_press(Message::CancelConfirm),
             ));
         }
 
-        // === BUSY EXECUTION OVERLAY (PREVENTS DOUBLE-EXECUTION & FREEZE ILLUSION) ===
         if self.busy_modal {
             let busy_card = container(
                 row![
@@ -2950,13 +3152,13 @@ impl MinCleanApp {
                         text(self.busy_label.clone())
                             .size(13.5)
                             .font(INTER_SEMIBOLD)
-                            .color(TEXT_PRIMARY),
+                            .color(t.text_primary),
                         text(l.t(
                             "Vui lòng đợi tác vụ hệ thống hoàn tất...",
                             "Please wait for filesystem operation to finish..."
                         ))
                         .size(11.5)
-                        .color(TEXT_SECONDARY),
+                        .color(t.text_secondary),
                     ]
                     .spacing(3),
                 ]
@@ -2964,61 +3166,404 @@ impl MinCleanApp {
                 .align_y(Alignment::Center),
             )
             .padding([18, 24])
-            .style(theme::modal_card_style);
+            .style(theme::modal_card_style(t));
 
-            layers.push(opaque(
+            overlay_layers.push(opaque(
                 container(busy_card)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill)
-                    .style(theme::modal_backdrop_style),
+                    .style(theme::modal_backdrop_style(t)),
             ));
         }
 
         if let Some(ref t_msg) = self.toast {
             let accent = if t_msg.is_error {
-                AURORA_CORAL
+                t.danger
             } else if t_msg.is_warning {
-                AURORA_AMBER
+                t.warn
             } else {
-                AURORA_EMERALD
+                t.ok
             };
             let toast_pill = button(
                 row![
                     icons::shield(14.0, accent),
-                    text(t_msg.message.clone()).size(12).color(TEXT_PRIMARY),
+                    text(t_msg.message.clone()).size(12).color(t.text_primary),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
             .padding([10, 16])
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(Color::from_rgba(0.06, 0.08, 0.13, 0.96))),
-                border: Border {
-                    color: theme::with_alpha(accent, 0.52),
-                    width: 1.0,
-                    radius: border::Radius::from(12.0),
-                },
-                ..Default::default()
-            })
+            .style(theme::toast_btn_style(t, accent))
             .on_press(Message::DismissToast);
 
-            layers.push(
+            overlay_layers.push(
                 container(toast_pill)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::End)
                     .align_y(Alignment::End)
-                    .padding(22)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 22.0,
+                        bottom: 84.0,
+                        left: 22.0,
+                    })
                     .into(),
             );
         }
 
-        // === 5. 8-DIRECTION FRAMELESS WINDOW RESIZE HANDLES ===
-        layers.push(build_frameless_resize_handles());
+        let modal_overlay = if overlay_layers.is_empty() {
+            None
+        } else {
+            Some(stack(overlay_layers).width(Length::Fill).height(Length::Fill).into())
+        };
 
-        stack(layers).width(Length::Fill).height(Length::Fill).into()
+        let shell = spatial_shell(SpatialShellProps {
+            theme: t,
+            time_sec: self.phase,
+            cursor_norm: self.cursor_norm,
+            dock_state: self.dock,
+            header,
+            left_dock,
+            main_content: main_content.into(),
+            bottom_dock,
+            modal_overlay,
+        });
+
+        // Keep 8-direction frameless resize handles active on top of spatial shell
+        stack![shell, build_frameless_resize_handles()]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    #[allow(dead_code)]
+    fn view_glass_settings_panel(&self, t: StudioTheme) -> Element<'_, Message> {
+        let is_vi = matches!(self.lang, Lang::Vi);
+        let frost_pct = (self.glass.backdrop_frost * 100.0).round() as u32;
+        let menu_pct = (self.glass.menu_expanded_frost * 100.0).round() as u32;
+        let clear_preset = GlassSettings::clear();
+        let balanced_preset = GlassSettings::balanced();
+        let frosted_preset = GlassSettings::frosted();
+
+        let is_clear = (self.glass.backdrop_frost - clear_preset.backdrop_frost).abs() < 0.03
+            && self.glass.blur_mode == clear_preset.blur_mode;
+        let is_balanced = (self.glass.backdrop_frost - balanced_preset.backdrop_frost).abs() < 0.03
+            && self.glass.blur_mode == balanced_preset.blur_mode;
+        let is_frosted = (self.glass.backdrop_frost - frosted_preset.backdrop_frost).abs() < 0.03
+            && self.glass.blur_mode == frosted_preset.blur_mode;
+
+        let card = opaque(
+            mouse_area(
+                container(
+                    column![
+                        row![
+                            text(if is_vi {
+                                "Cài đặt Kính mờ & Độ xuyên thấu"
+                            } else {
+                                "Glass Clarity & Expanded Menu Frost"
+                            })
+                            .font(DISPLAY_SEMIBOLD)
+                            .size(14.5)
+                            .color(t.text_primary),
+                            space::horizontal(),
+                            keycap(t, self.backdrop.label()),
+                            button(text("✕").font(MONO_MEDIUM).size(11.0))
+                                .padding(Padding::from([4, 9]))
+                                .style(minstudio_ui::theme::ghost_btn_style(t, false, 999.0))
+                                .on_press(Message::ToggleGlassSettings),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        h_divider(t),
+                        row![
+                            button(
+                                text(if is_vi { "Siêu trong" } else { "Ultra Clear" })
+                                    .font(INTER_SEMIBOLD)
+                                    .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(t, is_clear, 999.0))
+                            .on_press(Message::SetGlassPreset(clear_preset)),
+                            button(
+                                text(if is_vi { "Cân bằng" } else { "Balanced" })
+                                    .font(INTER_SEMIBOLD)
+                                    .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(t, is_balanced, 999.0))
+                            .on_press(Message::SetGlassPreset(balanced_preset)),
+                            button(
+                                text(if is_vi { "Mờ sâu" } else { "Deep Frosted" })
+                                    .font(INTER_SEMIBOLD)
+                                    .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(t, is_frosted, 999.0))
+                            .on_press(Message::SetGlassPreset(frosted_preset)),
+                        ]
+                        .spacing(8),
+                        row![
+                            button(
+                                text(if is_vi {
+                                    BackdropBlurMode::Win11Acrylic.label_vi()
+                                } else {
+                                    BackdropBlurMode::Win11Acrylic.label_en()
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(
+                                t,
+                                self.glass.blur_mode == BackdropBlurMode::Win11Acrylic,
+                                999.0
+                            ))
+                            .on_press(Message::SetBlurMode(BackdropBlurMode::Win11Acrylic)),
+                            button(
+                                text(if is_vi {
+                                    BackdropBlurMode::ClearGlass.label_vi()
+                                } else {
+                                    BackdropBlurMode::ClearGlass.label_en()
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(
+                                t,
+                                self.glass.blur_mode == BackdropBlurMode::ClearGlass,
+                                999.0
+                            ))
+                            .on_press(Message::SetBlurMode(BackdropBlurMode::ClearGlass)),
+                        ]
+                        .spacing(8),
+                        column![
+                            row![
+                                text(if is_vi {
+                                    "Độ mờ nền (thấp = nhìn rõ desktop & app sau)"
+                                } else {
+                                    "Backdrop Frost (lower = clearer desktop behind)"
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                                .color(t.text_primary),
+                                space::horizontal(),
+                                text(format!("{frost_pct}%"))
+                                    .font(MONO_MEDIUM)
+                                    .size(11.5)
+                                    .color(t.accent_text),
+                            ],
+                            slider(
+                                0.0..=1.0,
+                                self.glass.backdrop_frost,
+                                Message::SetBackdropFrost
+                            )
+                            .step(0.01_f32)
+                            .on_release(Message::PersistSettings)
+                            .style(minstudio_ui::theme::glass_slider_style(t)),
+                        ]
+                        .spacing(5),
+                        column![
+                            row![
+                                text(if is_vi {
+                                    "Độ mờ đục Menu khi mở rộng (cao = chữ sắc nét)"
+                                } else {
+                                    "Expanded Menu Frost (higher = crisper labels)"
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                                .color(t.text_primary),
+                                space::horizontal(),
+                                text(format!("{menu_pct}%"))
+                                    .font(MONO_MEDIUM)
+                                    .size(11.5)
+                                    .color(t.accent_text),
+                            ],
+                            slider(
+                                0.65..=0.98,
+                                self.glass.menu_expanded_frost,
+                                Message::SetMenuExpandedFrost
+                            )
+                            .step(0.01_f32)
+                            .on_release(Message::PersistSettings)
+                            .style(minstudio_ui::theme::glass_slider_style(t)),
+                        ]
+                        .spacing(5),
+                    ]
+                    .spacing(11),
+                )
+                .width(Length::Fixed(520.0))
+                .padding(18)
+                .style(theme::modal_card_style(t)),
+            )
+            .on_press(Message::NoOp),
+        );
+
+        opaque(
+            mouse_area(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::End)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 16.0,
+                        bottom: 84.0,
+                        left: 16.0,
+                    }),
+            )
+            .on_press(Message::ToggleGlassSettings),
+        )
+    }
+
+    fn view_command_palette(&self, t: StudioTheme) -> Element<'_, Message> {
+        let is_vi = matches!(self.lang, Lang::Vi);
+        let mut modes_row = row![].spacing(6).align_y(Alignment::Center);
+        for m in ThemeMode::ALL {
+            modes_row = modes_row.push(
+                button(text(m.short_label()).font(INTER_MEDIUM).size(11.5))
+                    .padding(Padding::from([6, 10]))
+                    .style(minstudio_ui::theme::ghost_btn_style(
+                        t,
+                        self.theme_mode == m,
+                        999.0,
+                    ))
+                    .on_press(Message::SetThemeMode(m)),
+            );
+        }
+
+        let card = opaque(
+            mouse_area(
+                container(
+                    column![
+                        row![
+                            text(if is_vi {
+                                "Bảng Lệnh Nhanh MinClean (Ctrl+K)"
+                            } else {
+                                "MinClean Command Palette (Ctrl+K)"
+                            })
+                            .font(DISPLAY_SEMIBOLD)
+                            .size(15.0)
+                            .color(t.text_primary),
+                            space::horizontal(),
+                            button(text("Esc").font(MONO_MEDIUM).size(11.0))
+                                .padding(Padding::from([4, 9]))
+                                .style(minstudio_ui::theme::ghost_btn_style(t, false, 999.0))
+                                .on_press(Message::TogglePalette),
+                        ]
+                        .align_y(Alignment::Center),
+                        h_divider(t),
+                        modes_row,
+                        row![
+                            button(
+                                text(if is_vi {
+                                    "Đổi nhanh giao diện"
+                                } else {
+                                    "Cycle Theme Mode"
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(t, false, 999.0))
+                            .on_press(Message::ToggleThemeMode),
+                            button(
+                                text(if is_vi {
+                                    "Mở cài đặt Kính mờ"
+                                } else {
+                                    "Open Glass Settings"
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(t, false, 999.0))
+                            .on_press(Message::ToggleGlassSettings),
+                            button(
+                                text(if self.dock.pinned {
+                                    if is_vi { "Bỏ ghim Dock" } else { "Unpin Dock" }
+                                } else if is_vi {
+                                    "Ghim cố định Dock"
+                                } else {
+                                    "Pin Dock"
+                                })
+                                .font(INTER_MEDIUM)
+                                .size(11.5)
+                            )
+                            .padding(Padding::from([6, 12]))
+                            .style(minstudio_ui::theme::ghost_btn_style(
+                                t,
+                                self.dock.pinned,
+                                999.0
+                            ))
+                            .on_press(Message::ToggleDockPin),
+                            space::horizontal(),
+                            keycap(t, self.backdrop.label()),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(12),
+                )
+                .width(Length::Fixed(560.0))
+                .padding(20)
+                .style(theme::modal_card_style(t)),
+            )
+            .on_press(Message::NoOp),
+        );
+
+        opaque(
+            mouse_area(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(theme::modal_backdrop_style(t)),
+            )
+            .on_press(Message::TogglePalette),
+        )
+    }
+}
+
+fn listen_events_full(ev: Event, status: Status, _id: window::Id) -> Option<Message> {
+    match ev {
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(Message::CursorMoved(position))
+        }
+        Event::Mouse(mouse::Event::CursorLeft) => Some(Message::CursorLeft),
+        Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(size)),
+        _ => listen_events_lite(ev, status, _id),
+    }
+}
+
+fn listen_events_lite(ev: Event, status: Status, _id: window::Id) -> Option<Message> {
+    match ev {
+        Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(size)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::KeyEscape),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(ref c),
+            modifiers,
+            ..
+        }) if modifiers.control() && c.as_ref().eq_ignore_ascii_case("k") => {
+            Some(Message::TogglePalette)
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::F5),
+            ..
+        }) if status == Status::Ignored => Some(Message::KeyRefresh),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Backspace),
+            ..
+        }) if status == Status::Ignored => Some(Message::KeyZoomOut),
+        _ => None,
     }
 }
 
@@ -3140,41 +3685,6 @@ pub fn format_media_label(mt: platform::MediaType) -> &'static str {
         platform::MediaType::Unknown => "DISK",
     }
 }
-
-/// Applies native Windows 11 DWM rounded corners & dark immersive chrome to the frameless Iced window.
-#[cfg(windows)]
-fn apply_windows11_dwm_chrome(window: &dyn window::Window) {
-    use iced::window::raw_window_handle::RawWindowHandle;
-    use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
-    };
-
-    if let Ok(handle) = window.window_handle() {
-        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
-            let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
-            unsafe {
-                let dark: i32 = 1;
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                    &dark as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-                let round: i32 = DWMWCP_ROUND;
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                    &round as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn apply_windows11_dwm_chrome(_window: &dyn window::Window) {}
 
 /// Normalizes paths passed via `--scan`, including Windows Explorer context-menu quirks
 /// where `"C:\"` expands to `C:"` because `\"` escapes the closing quote in argv parsing.

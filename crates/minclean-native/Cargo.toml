@@ -9,8 +9,9 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = "0.4"
-iced = { version = "0.14", features = ["wgpu", "canvas", "svg", "image", "tokio"] }
+iced = { version = "0.14", features = ["wgpu", "canvas", "svg", "image", "tokio", "advanced", "advanced-shaping"] }
 minclean-core = { path = "../minclean-core" }
+minstudio-ui = { path = "../../vendor/mindesign/crates/minstudio-ui" }
 png = "0.17"
 rfd = "0.15"
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "time"] }
