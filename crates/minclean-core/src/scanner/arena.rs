@@ -599,9 +599,7 @@ impl FileArena {
                 if let Some(&(start, cnt)) = self.child_ranges.get(cur as usize) {
                     let s = start as usize;
                     let e = (s + cnt as usize).min(self.children_sorted.len());
-                    for k in s..e {
-                        stack.push(self.children_sorted[k]);
-                    }
+                    stack.extend_from_slice(&self.children_sorted[s..e]);
                 }
             } else if (n.flags & FLAG_HARDLINK_DUP) == 0 {
                 let cidx = (n.category as usize).min(8);

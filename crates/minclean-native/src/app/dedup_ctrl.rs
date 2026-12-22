@@ -17,8 +17,7 @@ impl MinCleanApp {
                 continue;
             }
             let mut keep_idx = 0usize;
-            for i in 1..g.files.len() {
-                let cur = &g.files[i];
+            for (i, cur) in g.files.iter().enumerate().skip(1) {
                 let best = &g.files[keep_idx];
                 let better = match self.dedup_policy {
                     KeepPolicy::Newest => cur.modified_ts > best.modified_ts,
