@@ -2,7 +2,7 @@ use crate::backdrop::{BackdropBlurMode, BackdropStatus, window_clear_color};
 use iced::gradient::Linear;
 use iced::widget::{button, container, progress_bar, scrollable, slider, text_input};
 use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
-use minstudio_tokens::{AppId, DOCK_METRICS, MinPalette, MoodId, RgbaColor, ThemeMode, VISION_GLASS_SPEC};
+use minstudio_tokens::{AppId, DOCK_METRICS, MinPalette, MoodId, RgbaColor, ThemeMode};
 
 pub const fn to_iced(c: RgbaColor) -> Color {
     Color::from_rgba(c.r, c.g, c.b, c.a)
@@ -347,7 +347,7 @@ pub fn floating_dock_style_expanded(
                 let collapsed_mid = 0.42;
                 let collapsed_bot = 0.54;
                 let exp_top = (target_alpha - 0.06).max(0.55);
-                let exp_mid = target_alpha.max(VISION_GLASS_SPEC.dock_expanded_alpha_dark * 0.85);
+                let exp_mid = target_alpha;
                 let exp_bot = (target_alpha + 0.04).min(0.98);
 
                 let top_a = 0.20 + (exp_top - 0.20) * ratio;
@@ -364,7 +364,7 @@ pub fn floating_dock_style_expanded(
                 let collapsed_mid = 0.56;
                 let collapsed_bot = 0.66;
                 let exp_top = (target_alpha + 0.04).min(0.99);
-                let exp_mid = target_alpha.max(VISION_GLASS_SPEC.dock_expanded_alpha_light * 0.85);
+                let exp_mid = target_alpha;
                 let exp_bot = (target_alpha + 0.02).min(0.98);
 
                 let top_a = 0.82 + (exp_top - 0.82) * ratio;
@@ -563,7 +563,12 @@ pub fn primary_btn_style(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> b
             },
             snap: true,
         };
-        if matches!(status, button::Status::Hovered) {
+        if matches!(status, button::Status::Disabled) {
+            style.background = Some(Background::Color(t.surface_subtle));
+            style.text_color = t.text_muted;
+            style.border.color = t.border_hairline;
+            style.shadow = Shadow::default();
+        } else if matches!(status, button::Status::Hovered) {
             style.background = Some(Background::Color(t.accent_to));
         } else if matches!(status, button::Status::Pressed) {
             style.shadow = Shadow::default();
@@ -578,6 +583,19 @@ pub fn ghost_btn_style(
     radius: f32,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if matches!(status, button::Status::Disabled) {
+            return button::Style {
+                background: Some(Background::Color(t.surface_subtle)),
+                text_color: t.text_muted,
+                border: Border {
+                    color: t.border_hairline,
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            };
+        }
         let bg = if active {
             t.accent_soft
         } else {
@@ -588,7 +606,11 @@ pub fn ghost_btn_style(
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active { t.accent_text } else { t.text_primary },
+            text_color: if active {
+                t.accent_text
+            } else {
+                t.text_primary
+            },
             border: Border {
                 color: if active {
                     t.accent_border
@@ -610,6 +632,19 @@ pub fn dock_item_style(
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if matches!(status, button::Status::Disabled) {
+            return button::Style {
+                background: Some(Background::Color(Color::TRANSPARENT)),
+                text_color: t.text_muted,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 1.0,
+                    radius: DOCK_METRICS.dock_item_radius.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            };
+        }
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if active {
             t.accent_soft
@@ -874,15 +909,26 @@ pub fn focus_hero_stage_style(t: StudioTheme) -> impl Fn(&Theme) -> container::S
         let bg = if t.is_lite {
             Background::Color(t.surface_card)
         } else if t.is_dark {
-            let frost = 0.24 + 0.32 * t.glass.backdrop_frost.clamp(0.0, 1.0);
+            let frost = if t.is_translucent && t.backdrop_active {
+                0.24 + 0.32 * t.glass.backdrop_frost.clamp(0.0, 1.0)
+            } else {
+                0.56
+            };
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.5))
                     .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.14))
                     .add_stop(0.45, Color::from_rgba(0.08, 0.11, 0.20, frost))
-                    .add_stop(1.0, Color::from_rgba(0.04, 0.06, 0.13, (frost + 0.14).min(0.84))),
+                    .add_stop(
+                        1.0,
+                        Color::from_rgba(0.04, 0.06, 0.13, (frost + 0.14).min(0.84)),
+                    ),
             ))
         } else {
-            let frost = 0.52 + 0.28 * t.glass.backdrop_frost.clamp(0.0, 1.0);
+            let frost = if t.is_translucent && t.backdrop_active {
+                0.52 + 0.28 * t.glass.backdrop_frost.clamp(0.0, 1.0)
+            } else {
+                0.80
+            };
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.5))
                     .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.82))
@@ -926,14 +972,23 @@ pub fn workstation_inspector_style(t: StudioTheme) -> impl Fn(&Theme) -> contain
         } else if t.is_dark {
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.62))
-                    .add_stop(0.0, Color::from_rgba(0.095, 0.132, 0.225, (target_alpha - 0.04).max(0.70)))
+                    .add_stop(
+                        0.0,
+                        Color::from_rgba(0.095, 0.132, 0.225, (target_alpha - 0.04).max(0.70)),
+                    )
                     .add_stop(0.45, Color::from_rgba(0.052, 0.078, 0.148, target_alpha))
-                    .add_stop(1.0, Color::from_rgba(0.032, 0.048, 0.098, (target_alpha + 0.03).min(0.97))),
+                    .add_stop(
+                        1.0,
+                        Color::from_rgba(0.032, 0.048, 0.098, (target_alpha + 0.03).min(0.97)),
+                    ),
             ))
         } else {
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.62))
-                    .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, (target_alpha + 0.03).min(0.98)))
+                    .add_stop(
+                        0.0,
+                        Color::from_rgba(1.0, 1.0, 1.0, (target_alpha + 0.03).min(0.98)),
+                    )
                     .add_stop(1.0, Color::from_rgba(0.94, 0.968, 1.0, target_alpha)),
             ))
         };
@@ -984,9 +1039,18 @@ pub fn tactile_slab_style(t: StudioTheme, elevated: bool) -> impl Fn(&Theme) -> 
             );
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.48))
-                    .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, if elevated { 0.28 } else { 0.21 }))
-                    .add_stop(0.32, Color::from_rgba(0.085, 0.12, 0.22, if elevated { 0.64 } else { 0.46 }))
-                    .add_stop(0.84, Color::from_rgba(0.045, 0.070, 0.145, if elevated { 0.76 } else { 0.58 }))
+                    .add_stop(
+                        0.0,
+                        Color::from_rgba(1.0, 1.0, 1.0, if elevated { 0.28 } else { 0.21 }),
+                    )
+                    .add_stop(
+                        0.32,
+                        Color::from_rgba(0.085, 0.12, 0.22, if elevated { 0.64 } else { 0.46 }),
+                    )
+                    .add_stop(
+                        0.84,
+                        Color::from_rgba(0.045, 0.070, 0.145, if elevated { 0.76 } else { 0.58 }),
+                    )
                     .add_stop(1.0, aura_tint),
             ))
         } else {
@@ -999,7 +1063,10 @@ pub fn tactile_slab_style(t: StudioTheme, elevated: bool) -> impl Fn(&Theme) -> 
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.48))
                     .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.96))
-                    .add_stop(0.50, Color::from_rgba(0.96, 0.985, 1.0, if elevated { 0.86 } else { 0.72 }))
+                    .add_stop(
+                        0.50,
+                        Color::from_rgba(0.96, 0.985, 1.0, if elevated { 0.86 } else { 0.72 }),
+                    )
                     .add_stop(1.0, aura_tint),
             ))
         };
@@ -1043,6 +1110,19 @@ pub fn tactile_slab_style(t: StudioTheme, elevated: bool) -> impl Fn(&Theme) -> 
 /// ink text + Aurora bloom halo) and deep obsidian pill in light modes for maximum WCAG contrast.
 pub fn tactile_white_cta_style(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if matches!(status, button::Status::Disabled) {
+            return button::Style {
+                background: Some(Background::Color(t.surface_subtle)),
+                text_color: t.text_muted,
+                border: Border {
+                    color: t.border_hairline,
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            };
+        }
         let hovered = matches!(status, button::Status::Hovered);
         let pressed = matches!(status, button::Status::Pressed);
 

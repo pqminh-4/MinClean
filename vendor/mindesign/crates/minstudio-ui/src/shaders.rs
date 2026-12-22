@@ -38,14 +38,18 @@ pub fn vision_backdrop<'a, Message: 'a>(
     cursor_norm: [f32; 2],
 ) -> Element<'a, Message> {
     if theme.is_lite {
-        return container(iced::widget::Space::new().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(theme.canvas)),
-                ..Default::default()
-            })
-            .into();
+        return container(
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(theme.canvas)),
+            ..Default::default()
+        })
+        .into();
     }
 
     iced::widget::Shader::new(AuroraBackdropShader {
@@ -75,15 +79,23 @@ struct AuroraUniforms {
     flags: [f32; 4],
 }
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+const UNIFORM_STRIDE: u64 = 256; // Meets wgpu min_uniform_buffer_offset_alignment on all GPUs
+const MAX_BACKDROP_SLOTS: u32 = 16;
+
 #[derive(Debug)]
 pub struct AuroraPrimitive {
     uniforms: AuroraUniforms,
+    slot: AtomicU32,
 }
 
 pub struct AuroraPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    next_slot: u32,
+    frame_drawn: AtomicBool,
 }
 
 const WGSL_SRC: &str = r#"
@@ -235,7 +247,7 @@ impl shader::Pipeline for AuroraPipeline {
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("MinStudio Vision Aurora Uniforms v3"),
-            size: std::mem::size_of::<AuroraUniforms>() as u64,
+            size: UNIFORM_STRIDE * MAX_BACKDROP_SLOTS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -247,8 +259,10 @@ impl shader::Pipeline for AuroraPipeline {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: std::num::NonZeroU64::new(
+                        std::mem::size_of::<AuroraUniforms>() as u64,
+                    ),
                 },
                 count: None,
             }],
@@ -259,7 +273,11 @@ impl shader::Pipeline for AuroraPipeline {
             layout: &bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniform_buffer,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(std::mem::size_of::<AuroraUniforms>() as u64),
+                }),
             }],
         });
 
@@ -299,6 +317,8 @@ impl shader::Pipeline for AuroraPipeline {
             pipeline,
             uniform_buffer,
             bind_group,
+            next_slot: 0,
+            frame_drawn: AtomicBool::new(false),
         }
     }
 }
@@ -314,16 +334,24 @@ impl shader::Primitive for AuroraPrimitive {
         _bounds: &Rectangle,
         _viewport: &Viewport,
     ) {
+        if pipeline.frame_drawn.swap(false, Ordering::Relaxed) {
+            pipeline.next_slot = 0;
+        }
+        let slot = pipeline.next_slot % MAX_BACKDROP_SLOTS;
+        pipeline.next_slot = pipeline.next_slot.wrapping_add(1);
+        self.slot.store(slot, Ordering::Relaxed);
         queue.write_buffer(
             &pipeline.uniform_buffer,
-            0,
+            slot as u64 * UNIFORM_STRIDE,
             bytemuck::bytes_of(&self.uniforms),
         );
     }
 
     fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        pipeline.frame_drawn.store(true, Ordering::Relaxed);
+        let offset = self.slot.load(Ordering::Relaxed) * UNIFORM_STRIDE as u32;
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &pipeline.bind_group, &[]);
+        render_pass.set_bind_group(0, &pipeline.bind_group, &[offset]);
         render_pass.draw(0..3, 0..1);
         true
     }
@@ -403,6 +431,24 @@ impl<Message> shader::Program<Message> for AuroraBackdropShader {
                 gaze_intensity,
             ],
         };
-        AuroraPrimitive { uniforms }
+        AuroraPrimitive {
+            uniforms,
+            slot: AtomicU32::new(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aurora_uniforms_layout_fits_dynamic_alignment_stride() {
+        let sz = std::mem::size_of::<AuroraUniforms>();
+        assert_eq!(sz % 16, 0, "WGSL uniform struct must be 16-byte aligned");
+        assert!(
+            (sz as u64) <= UNIFORM_STRIDE,
+            "AuroraUniforms ({sz} B) exceeds dynamic uniform stride ({UNIFORM_STRIDE} B)"
+        );
     }
 }

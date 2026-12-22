@@ -39,6 +39,8 @@ struct TreemapKey {
     width: u32,
     height: u32,
     theme_mode: u8,
+    backdrop_active: bool,
+    is_translucent: bool,
 }
 
 #[derive(Default)]
@@ -56,14 +58,16 @@ pub struct TreemapCanvasState {
 }
 
 impl TreemapCanvasState {
+    /// Ensures cached layout rects match the current view. Returns `true` if the underlying
+    /// arena/generation/root changed (so caller can clear stale hover state).
     fn ensure_rects(
         &self,
         arena: &Arc<FileArena>,
         root_id: u32,
         bounds: Rectangle,
         use_logical: bool,
-        theme_mode: u8,
-    ) {
+        theme: StudioTheme,
+    ) -> bool {
         let key = TreemapKey {
             arena_ptr: Arc::as_ptr(arena) as usize,
             arena_gen: arena.generation,
@@ -71,12 +75,17 @@ impl TreemapCanvasState {
             use_logical,
             width: bounds.width.round() as u32,
             height: bounds.height.round() as u32,
-            theme_mode,
+            theme_mode: theme_mode_id(theme.palette.mode),
+            backdrop_active: theme.backdrop_active,
+            is_translucent: theme.is_translucent,
         };
         let mut data = self.layout.borrow_mut();
         if data.key == key {
-            return;
+            return false;
         }
+        let tree_changed = data.key.arena_ptr != key.arena_ptr
+            || data.key.arena_gen != key.arena_gen
+            || data.key.root_id != key.root_id;
         data.rects = compute_treemap(
             arena,
             root_id,
@@ -88,6 +97,7 @@ impl TreemapCanvasState {
         );
         data.key = key;
         self.base_cache.clear();
+        tree_changed
     }
 
     fn hit_test(&self, p: Point) -> Option<TreemapRect> {
@@ -111,13 +121,15 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<TreemapEvent>> {
-        state.ensure_rects(
+        if state.ensure_rects(
             &self.arena,
             self.root_id,
             bounds,
             self.use_logical,
-            theme_mode_id(self.theme.palette.mode),
-        );
+            self.theme,
+        ) {
+            state.last_hovered = None;
+        }
         let pos = cursor.position_in(bounds);
 
         match event {
@@ -156,11 +168,22 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
 
     fn mouse_interaction(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if cursor.position_in(bounds).is_some() {
+        let _ = state.ensure_rects(
+            &self.arena,
+            self.root_id,
+            bounds,
+            self.use_logical,
+            self.theme,
+        );
+        if cursor
+            .position_in(bounds)
+            .and_then(|p| state.hit_test(p))
+            .is_some()
+        {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
@@ -176,20 +199,15 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let t = self.theme;
-        state.ensure_rects(
-            &self.arena,
-            self.root_id,
-            bounds,
-            self.use_logical,
-            theme_mode_id(t.palette.mode),
-        );
+        let _ = state.ensure_rects(&self.arena, self.root_id, bounds, self.use_logical, t);
 
         // === LAYER 1: GPU-CACHED STATIC 2.5D CUSHION TREEMAP TILES ===
         let base_geom = state.base_cache.draw(renderer, bounds.size(), |frame| {
+            let live_glass = t.is_translucent && t.backdrop_active;
             let canvas_bg = if t.is_dark {
-                Color::from_rgba(0.032, 0.048, 0.090, if t.is_translucent { 0.64 } else { 0.94 })
+                Color::from_rgba(0.032, 0.048, 0.090, if live_glass { 0.64 } else { 0.94 })
             } else {
-                Color::from_rgba(0.885, 0.928, 0.985, if t.is_translucent { 0.68 } else { 0.94 })
+                Color::from_rgba(0.885, 0.928, 0.985, if live_glass { 0.68 } else { 0.94 })
             };
             let bg_path =
                 Path::rounded_rectangle(Point::ORIGIN, bounds.size(), border::Radius::from(16.0));
@@ -408,9 +426,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 overlay.fill(&box_path, with_alpha(t.accent_from, 0.20));
                 overlay.stroke(
                     &box_path,
-                    Stroke::default()
-                        .with_color(t.accent_from)
-                        .with_width(2.2),
+                    Stroke::default().with_color(t.accent_from).with_width(2.2),
                 );
 
                 // Floating glass tooltip for any hovered tile (especially helpful for small/nested tiles!)
@@ -424,16 +440,16 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         .map(|n| n.effective_size(self.use_logical).max(1))
                         .unwrap_or(1);
                     let pct = (sz as f64 / root_total as f64) * 100.0;
-                    let line1 = if name.chars().count() > 36 {
-                        format!("{}…", name.chars().take(35).collect::<String>())
+                    let line1 = if name.chars().count() > 30 {
+                        format!("{}…", name.chars().take(29).collect::<String>())
                     } else {
                         name.to_string()
                     };
                     let line2 = format!("{} · {pct:.1}%", format_bytes(sz));
 
-                    let tip_w =
-                        ((line1.chars().count().max(line2.chars().count()) as f32) * 6.8 + 24.0)
-                            .clamp(140.0, 300.0);
+                    let tip_w = ((line1.chars().count().max(line2.chars().count()) as f32) * 7.4
+                        + 26.0)
+                        .clamp(148.0, 320.0);
                     let tip_h = 44.0_f32;
                     let anchor = cursor
                         .position_in(bounds)

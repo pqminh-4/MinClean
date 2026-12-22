@@ -247,35 +247,80 @@ fn read_project_name(parent_dir: &Path, manifest: &str) -> String {
 }
 
 fn compute_project_last_touched_ts(parent_dir: &Path) -> i64 {
-    let mut latest = 0i64;
-    let Ok(rd) = fs::read_dir(to_extended_path(parent_dir)) else {
-        return 0;
-    };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "node_modules"
-                | "target"
-                | ".next"
-                | ".nuxt"
-                | ".venv"
-                | "venv"
-                | ".git"
-                | "dist"
-                | "build"
-                | "obj"
-                | "bin"
-        ) {
-            continue;
-        }
-        if let Ok(md) = e.metadata() {
+    fn touch_mtime(path: &Path, latest: &mut i64) {
+        if let Ok(md) = fs::symlink_metadata(path) {
             if let Ok(m) = md.modified() {
                 if let Ok(dur) = m.duration_since(UNIX_EPOCH) {
                     let ts = dur.as_secs() as i64;
-                    if ts > latest {
-                        latest = ts;
+                    if ts > *latest {
+                        *latest = ts;
                     }
+                }
+            }
+        }
+    }
+
+    let mut latest = 0i64;
+    // Check Git reflog / index mtimes which reliably reflect recent commits & staging
+    let git_dir = parent_dir.join(".git");
+    if git_dir.is_dir() {
+        touch_mtime(&git_dir.join("index"), &mut latest);
+        touch_mtime(&git_dir.join("HEAD"), &mut latest);
+        touch_mtime(&git_dir.join("logs").join("HEAD"), &mut latest);
+    }
+
+    // Walk up to 2 levels deep (skipping build/artifact dirs) so edits inside `src/` are detected
+    let mut stack: Vec<(PathBuf, usize)> = vec![(parent_dir.to_path_buf(), 0)];
+    let mut visited_entries = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 2 || visited_entries > 400 {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(to_extended_path(&dir)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            visited_entries += 1;
+            if visited_entries > 400 {
+                break;
+            }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "node_modules"
+                    | "target"
+                    | ".next"
+                    | ".nuxt"
+                    | ".svelte-kit"
+                    | ".turbo"
+                    | ".vite"
+                    | ".angular"
+                    | ".astro"
+                    | ".venv"
+                    | "venv"
+                    | ".git"
+                    | "__pycache__"
+                    | ".gradle"
+                    | ".dart_tool"
+                    | "dist"
+                    | "build"
+                    | "obj"
+                    | "bin"
+                    | "vendor"
+            ) {
+                continue;
+            }
+            if let Ok(md) = e.metadata() {
+                if let Ok(m) = md.modified() {
+                    if let Ok(dur) = m.duration_since(UNIX_EPOCH) {
+                        let ts = dur.as_secs() as i64;
+                        if ts > latest {
+                            latest = ts;
+                        }
+                    }
+                }
+                if depth < 2 && md.is_dir() && !md.file_type().is_symlink() {
+                    stack.push((e.path(), depth + 1));
                 }
             }
         }
@@ -326,6 +371,9 @@ pub fn scan_dev_artifacts_from_arena(arena: &FileArena) -> Vec<DevArtifactDto> {
         .into_par_iter()
         .filter_map(|(nid, rule)| {
             let art_path = PathBuf::from(arena.full_path(nid));
+            if fs::symlink_metadata(to_extended_path(&art_path)).is_err() {
+                return None;
+            }
             let parent = art_path.parent()?;
             let manifest = verify_sibling_manifest(parent, rule)?;
             let node = &arena.nodes[nid as usize];
@@ -445,12 +493,17 @@ pub fn scan_global_dev_caches() -> Vec<GlobalDevCacheDto> {
 
     let cargo_home = env_dir("CARGO_HOME").unwrap_or_else(|| home.join(".cargo"));
     let go_cache = env_dir("GOCACHE").unwrap_or_else(|| local.join("go-build"));
-    let go_mod_cache = env_dir("GOMODCACHE").unwrap_or_else(|| home.join("go").join("pkg").join("mod"));
+    let go_mod_cache =
+        env_dir("GOMODCACHE").unwrap_or_else(|| home.join("go").join("pkg").join("mod"));
     let gradle_home = env_dir("GRADLE_USER_HOME").unwrap_or_else(|| home.join(".gradle"));
-    let npm_cache = if local.join("npm-cache").exists() {
-        local.join("npm-cache")
+    let local_npm = local.join("npm-cache");
+    let roaming_npm = roaming.join("npm-cache");
+    let npm_cache = if local_npm.exists() && measure_path(&local_npm).1 > 0 {
+        local_npm
+    } else if roaming_npm.exists() {
+        roaming_npm
     } else {
-        roaming.join("npm-cache")
+        local_npm
     };
 
     let specs: Vec<(&str, &str, &str, PathBuf, bool, &str, &str)> = vec![

@@ -1,6 +1,6 @@
 use crate::cleaner::safety::{
-    assert_safe_to_delete, delete_path_safe, resolve_absolute_path, to_extended_path, CleanOutcome,
-    DeleteMode,
+    assert_safe_to_delete, delete_path_safe, is_path_protected_shallow, resolve_absolute_path,
+    to_extended_path, CleanOutcome, DeleteMode,
 };
 use ahash::{AHashMap, AHashSet};
 use rayon::prelude::*;
@@ -104,9 +104,9 @@ fn deduplicate_roots(roots: &[String]) -> Vec<PathBuf> {
 
     let mut kept: Vec<(String, PathBuf)> = Vec::new();
     for (key, pb) in normalized {
-        let already_covered = kept.iter().any(|(parent_k, _)| {
-            key == *parent_k || key.starts_with(&format!("{parent_k}\\"))
-        });
+        let already_covered = kept
+            .iter()
+            .any(|(parent_k, _)| key == *parent_k || key.starts_with(&format!("{parent_k}\\")));
         if !already_covered {
             kept.push((key, pb));
         }
@@ -147,16 +147,22 @@ where
                 if matches!(
                     lower.as_str(),
                     ".git"
+                        | ".ssh"
+                        | ".gnupg"
                         | "$recycle.bin"
                         | "system volume information"
                         | "winsxs"
                         | "system32"
                         | "syswow64"
-                ) {
+                ) || is_path_protected_shallow(&p)
+                {
                     continue;
                 }
                 stack.push(p);
             } else if ft.is_file() {
+                if is_path_protected_shallow(&p) {
+                    continue;
+                }
                 if let Ok(md) = entry.metadata() {
                     let size = md.len();
                     if size >= min_size_bytes.max(1) {
@@ -195,35 +201,56 @@ where
     Ok(out)
 }
 
+fn read_full_or_eof(f: &mut File, buf: &mut [u8]) -> Option<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match f.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(filled)
+}
+
 /// Stage 2: Fast 4KB Head + Mid + Tail fingerprint using BLAKE3.
 fn compute_prehash(path: &Path, size: u64) -> Option<[u8; 32]> {
     let mut f = File::open(to_extended_path(path)).ok()?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 4096];
 
-    let n1 = f.read(&mut buf).ok()?;
+    let n1 = read_full_or_eof(&mut f, &mut buf)?;
     hasher.update(&buf[..n1]);
 
-    if size > 12_288 && f.seek(SeekFrom::Start(size / 2)).is_ok() {
-        if let Ok(n2) = f.read(&mut buf) {
-            hasher.update(&buf[..n2]);
+    if size > 12_288 {
+        f.seek(SeekFrom::Start(size / 2)).ok()?;
+        let n2 = read_full_or_eof(&mut f, &mut buf)?;
+        if n2 == 0 {
+            return None;
         }
+        hasher.update(&buf[..n2]);
     }
 
-    if size > 8_192 && f.seek(SeekFrom::Start(size - 4096)).is_ok() {
-        if let Ok(n3) = f.read(&mut buf) {
-            hasher.update(&buf[..n3]);
+    if size > 8_192 {
+        f.seek(SeekFrom::Start(size - 4096)).ok()?;
+        let n3 = read_full_or_eof(&mut f, &mut buf)?;
+        if n3 == 0 {
+            return None;
         }
+        hasher.update(&buf[..n3]);
     }
 
     Some(*hasher.finalize().as_bytes())
 }
 
 /// Stage 3: Full cryptographic SIMD BLAKE3 hash with cooperative cancellation.
-fn compute_full_blake3(path: &Path, cancel: &Arc<AtomicBool>) -> Option<String> {
+/// Returns `(hex_hash, actual_bytes_hashed)`.
+fn compute_full_blake3(path: &Path, cancel: &Arc<AtomicBool>) -> Option<(String, u64)> {
     let mut f = File::open(to_extended_path(path)).ok()?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
+    let mut total_bytes = 0u64;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -234,8 +261,9 @@ fn compute_full_blake3(path: &Path, cancel: &Arc<AtomicBool>) -> Option<String> 
             break;
         }
         hasher.update(&buf[..n]);
+        total_bytes = total_bytes.saturating_add(n as u64);
     }
-    Some(hasher.finalize().to_hex().to_string())
+    Some((hasher.finalize().to_hex().to_string(), total_bytes))
 }
 
 /// 4-Stage Progressive BLAKE3 Duplicate Finder with live progress callbacks and pre-hash inode dedup.
@@ -269,11 +297,11 @@ where
     });
 
     // === STAGE 1: Collect, Size Bucketing & Early Inode Hardlink Filtering ===
-    let all_files =
-        collect_files_recursive(roots, min_size_bytes, cancel, started, &progress_cb)?;
+    let all_files = collect_files_recursive(roots, min_size_bytes, cancel, started, &progress_cb)?;
     let files_scanned = all_files.len() as u64;
 
-    let mut by_size: AHashMap<u64, Vec<CandidateFile>> = AHashMap::with_capacity(all_files.len() / 2);
+    let mut by_size: AHashMap<u64, Vec<CandidateFile>> =
+        AHashMap::with_capacity(all_files.len() / 2);
     for cf in all_files {
         by_size.entry(cf.size).or_default().push(cf);
     }
@@ -356,10 +384,8 @@ where
         by_prehash.entry((sz, h)).or_default().push(cf);
     }
 
-    let prehash_buckets: Vec<Vec<CandidateFile>> = by_prehash
-        .into_values()
-        .filter(|v| v.len() >= 2)
-        .collect();
+    let prehash_buckets: Vec<Vec<CandidateFile>> =
+        by_prehash.into_values().filter(|v| v.len() >= 2).collect();
     let prehash_candidates: u64 = prehash_buckets.iter().map(|v| v.len() as u64).sum();
 
     emit(DedupProgress {
@@ -380,8 +406,12 @@ where
 
     let full_hashed: Vec<(String, CandidateFile)> = flat_stage3
         .into_par_iter()
-        .filter_map(|cf| {
-            let hex = compute_full_blake3(&cf.path, cancel)?;
+        .filter_map(|mut cf| {
+            let (hex, actual_bytes) = compute_full_blake3(&cf.path, cancel)?;
+            if actual_bytes < min_size_bytes.max(1) {
+                return None;
+            }
+            cf.size = actual_bytes;
             let done = full_done.fetch_add(1, Ordering::Relaxed) + 1;
             if let Ok(mut last) = last_emit_s3.try_lock() {
                 if last.elapsed().as_millis() >= 65 {
@@ -541,11 +571,11 @@ pub fn merge_duplicate_via_hardlink(
         ));
     }
     let never_cancel = Arc::new(AtomicBool::new(false));
-    let h_keep = compute_full_blake3(keep_path, &never_cancel)
+    let (h_keep, len_keep) = compute_full_blake3(keep_path, &never_cancel)
         .ok_or_else(|| "Could not re-verify source file hash".to_string())?;
-    let h_dup = compute_full_blake3(duplicate_path, &never_cancel)
+    let (h_dup, len_dup) = compute_full_blake3(duplicate_path, &never_cancel)
         .ok_or_else(|| "Could not re-verify duplicate file hash".to_string())?;
-    if h_keep != h_dup {
+    if h_keep != h_dup || len_keep != len_dup || len_dup != dup_size {
         return Err(format!(
             "Aborted hardlink merge: file contents diverged since scan ({})",
             duplicate_path.display()
@@ -572,9 +602,7 @@ pub fn merge_duplicate_via_hardlink(
         if e.raw_os_error() == Some(1142) {
             "NTFS 1023 hardlink limit reached for this file".to_string()
         } else {
-            format!(
-                "Cannot create NTFS hardlink (ensure both files are on same NTFS volume): {e}"
-            )
+            format!("Cannot create NTFS hardlink (ensure both files are on same NTFS volume): {e}")
         }
     })?;
 
@@ -588,7 +616,9 @@ pub fn merge_duplicate_via_hardlink(
     if let Err(e) = fs::rename(&temp_hl, &ext_dup) {
         let _ = fs::rename(&temp_bak, &ext_dup);
         let _ = fs::remove_file(&temp_hl);
-        return Err(format!("Failed finalizing hardlink swap (rolled back): {e}"));
+        return Err(format!(
+            "Failed finalizing hardlink swap (rolled back): {e}"
+        ));
     }
 
     // 4. Remove old redundant data copy; if locked, roll back cleanly instead of leaking .minclean_bak_*
@@ -669,5 +699,27 @@ mod tests {
         assert!(err.contains("diverged"));
         // Original b.bin must remain untouched!
         assert_eq!(fs::read(&b).unwrap(), vec![0x22u8; 8192]);
+    }
+
+    #[test]
+    fn dedup_scanner_skips_protected_git_and_env_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![0x5Au8; 16 * 1024];
+        fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        fs::write(tmp.path().join(".git").join("pack.dat"), &data).unwrap();
+        fs::write(tmp.path().join(".env"), &data).unwrap();
+        fs::write(tmp.path().join("normal.bin"), &data).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let res = scan_duplicates(
+            &[tmp.path().to_string_lossy().into_owned()],
+            1024,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        // Only normal.bin should be scanned; .git/* and .env must be skipped!
+        assert_eq!(res.files_scanned, 1);
+        assert_eq!(res.groups.len(), 0);
     }
 }

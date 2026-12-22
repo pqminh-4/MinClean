@@ -65,7 +65,8 @@ pub fn resolve_absolute_path(path: &Path) -> PathBuf {
         .chain(Some(0))
         .collect();
 
-    let needed = unsafe { GetFullPathNameW(wide.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let needed =
+        unsafe { GetFullPathNameW(wide.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
     if needed == 0 {
         return lexical_normalize(Path::new(stripped));
     }
@@ -121,9 +122,88 @@ pub fn to_extended_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("\\\\?\\{s}"))
 }
 
-fn normalize_for_guard(path: &Path) -> String {
+/// Resolves 8.3 short paths and intermediate symlinks/junctions on Windows via
+/// `GetFinalPathNameByHandleW` when the target (or its parent for a symlink) exists.
+#[cfg(windows)]
+fn resolve_final_existing_path(path: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    let ext = to_extended_path(path);
+    let wide: Vec<u16> = ext.as_os_str().encode_wide().chain(Some(0)).collect();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
+    if needed == 0 {
+        unsafe { CloseHandle(handle) };
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize + 2];
+    let written =
+        unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, 0) };
+    unsafe { CloseHandle(handle) };
+    if written == 0 {
+        return None;
+    }
+    let len = (written as usize).min(buf.len());
+    let actual_len = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+    Some(PathBuf::from(OsString::from_wide(&buf[..actual_len])))
+}
+
+#[cfg(not(windows))]
+fn resolve_final_existing_path(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+fn canonicalize_for_guard(path: &Path) -> PathBuf {
     let abs = resolve_absolute_path(path);
-    let raw = abs.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let ext = to_extended_path(&abs);
+    if let Ok(meta) = fs::symlink_metadata(&ext) {
+        if meta.file_type().is_symlink() {
+            // Do not resolve through a top-level symlink itself (deleting the link does not touch target),
+            // but DO resolve its parent directory to catch intermediate junctions/8.3 names.
+            if let (Some(parent), Some(fname)) = (abs.parent(), abs.file_name()) {
+                if let Some(final_parent) = resolve_final_existing_path(parent) {
+                    return final_parent.join(fname);
+                }
+            }
+            return abs;
+        }
+        if let Some(final_path) = resolve_final_existing_path(&abs) {
+            return final_path;
+        }
+    } else if let (Some(parent), Some(fname)) = (abs.parent(), abs.file_name()) {
+        if let Some(final_parent) = resolve_final_existing_path(parent) {
+            return final_parent.join(fname);
+        }
+    }
+    abs
+}
+
+fn normalize_for_guard(path: &Path) -> String {
+    let abs = canonicalize_for_guard(path);
+    let raw = abs
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     let stripped = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
     let stripped = stripped
         .strip_prefix("unc\\")
@@ -132,8 +212,58 @@ fn normalize_for_guard(path: &Path) -> String {
     stripped.trim_end_matches('\\').to_string()
 }
 
+fn is_protected_secret_dir_name(lower: &str) -> bool {
+    matches!(lower, ".git" | ".ssh" | ".gnupg")
+}
+
+fn is_protected_secret_file_name(lower: &str) -> bool {
+    lower == ".env" || lower.starts_with(".env.") || lower == "id_rsa" || lower == "id_ed25519"
+}
+
+/// Walks a real (non-symlink) directory tree to detect any nested `.git`/`.ssh`/`.gnupg`/`.env`
+/// or `id_rsa`/`id_ed25519` secret before permitting parent deletion (applies uniformly to
+/// Recycle Bin, Permanent Delete, and Dry-Run).
+fn find_protected_descendant(dir: &Path) -> Option<PathBuf> {
+    let ext = to_extended_path(dir);
+    let Ok(meta) = fs::symlink_metadata(&ext) else {
+        return None;
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return None;
+    }
+
+    let mut stack: Vec<(PathBuf, usize)> = vec![(ext, 0)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > 64 {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let entry_path = entry.path();
+            if is_protected_secret_dir_name(&name) || is_protected_secret_file_name(&name) {
+                let display_clean = entry_path
+                    .to_string_lossy()
+                    .strip_prefix("\\\\?\\")
+                    .map(PathBuf::from)
+                    .unwrap_or(entry_path);
+                return Some(display_clean);
+            }
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_dir() && !ft.is_symlink() {
+                    stack.push((entry_path, depth + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Hardcoded Immutable Safety Blocklist — prevents accidental deletion of critical Windows,
-/// user profile roots, Git repositories, SSH/environment secrets, or user custom exclusions.
+/// user profile roots, Git repositories, SSH/environment secrets, or user custom exclusions
+/// (including deleting a parent directory that contains protected subtrees or secrets).
 pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
     let norm = normalize_for_guard(path);
     if norm.is_empty() {
@@ -169,7 +299,13 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
         format!("{sys_drive}\\system volume information"),
     ];
 
-    for env_key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "ProgramData"] {
+    for env_key in [
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SystemRoot",
+        "ProgramData",
+    ] {
         if let Ok(val) = std::env::var(env_key) {
             let n = normalize_for_guard(Path::new(&val));
             if !n.is_empty() {
@@ -178,7 +314,11 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
         }
     }
 
-    if exact_protected.iter().any(|p| p == &norm) {
+    let norm_prefix = format!("{norm}\\");
+    if exact_protected
+        .iter()
+        .any(|p| p == &norm || p.starts_with(&norm_prefix))
+    {
         return Err(format!(
             "Protected system or profile directory cannot be deleted: {}",
             path.display()
@@ -197,7 +337,10 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
         format!("{sys_drive}\\recovery"),
     ];
     for prefix in &forbidden_prefixes {
-        if &norm == prefix || norm.starts_with(&format!("{prefix}\\")) {
+        if &norm == prefix
+            || norm.starts_with(&format!("{prefix}\\"))
+            || prefix.starts_with(&norm_prefix)
+        {
             return Err(format!(
                 "Critical Windows OS path blocked by MinClean Safety Kernel: {}",
                 path.display()
@@ -205,23 +348,26 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
         }
     }
 
-    // User-configured custom exclusions
+    // User-configured custom exclusions (block both descendants AND ancestors of excluded paths!)
     if let Ok(excl) = CUSTOM_EXCLUSIONS.read() {
         for protected in excl.iter() {
-            if &norm == protected || norm.starts_with(&format!("{protected}\\")) {
+            if &norm == protected
+                || norm.starts_with(&format!("{protected}\\"))
+                || protected.starts_with(&norm_prefix)
+            {
                 return Err(format!(
-                    "Path blocked by user Safety Kernel exclusion: {}",
+                    "Path blocked by user Safety Kernel exclusion ({protected}): {}",
                     path.display()
                 ));
             }
         }
     }
 
-    // Protect Git history, SSH keys, and .env secrets
+    // Protect Git history, SSH keys, and .env secrets (direct path or path segment)
     let resolved = PathBuf::from(&norm);
     for comp in resolved.components() {
         let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-        if seg == ".git" || seg == ".ssh" || seg == ".gnupg" {
+        if is_protected_secret_dir_name(&seg) {
             return Err(format!(
                 "Protected developer secret/VCS folder (.git / .ssh) blocked: {}",
                 path.display()
@@ -230,7 +376,7 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
     }
     if let Some(fname) = resolved.file_name().and_then(|s| s.to_str()) {
         let fl = fname.to_ascii_lowercase();
-        if fl == ".env" || fl.starts_with(".env.") || fl == "id_rsa" || fl == "id_ed25519" {
+        if is_protected_secret_file_name(&fl) {
             return Err(format!(
                 "Protected secret file blocked by Safety Kernel: {}",
                 path.display()
@@ -238,7 +384,67 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
         }
     }
 
+    // Block deleting any parent directory that contains protected secrets/VCS inside it
+    if let Some(blocked_child) = find_protected_descendant(path) {
+        return Err(format!(
+            "Folder blocked by Safety Kernel because it contains protected item: {}",
+            blocked_child.display()
+        ));
+    }
+
     Ok(())
+}
+
+/// Fast non-recursive check whether a path itself (without walking descendants) falls inside
+/// protected system subtrees, secret/VCS rules, or user custom exclusions.
+pub fn is_path_protected_shallow(path: &Path) -> bool {
+    let norm = normalize_for_guard(path);
+    if norm.is_empty() || (norm.len() == 2 && norm.ends_with(':')) {
+        return true;
+    }
+    let sys_drive = std::env::var("SystemDrive")
+        .unwrap_or_else(|_| "C:".to_string())
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let sys_root = std::env::var("SystemRoot")
+        .map(|v| normalize_for_guard(Path::new(&v)))
+        .unwrap_or_else(|_| format!("{sys_drive}\\windows"));
+
+    let forbidden_prefixes = [
+        format!("{sys_root}\\system32"),
+        format!("{sys_root}\\syswow64"),
+        format!("{sys_root}\\winsxs"),
+        format!("{sys_root}\\boot"),
+        format!("{sys_root}\\servicing"),
+        format!("{sys_root}\\systemapps"),
+        format!("{sys_drive}\\system volume information"),
+        format!("{sys_drive}\\recovery"),
+    ];
+    for prefix in &forbidden_prefixes {
+        if &norm == prefix || norm.starts_with(&format!("{prefix}\\")) {
+            return true;
+        }
+    }
+    if let Ok(excl) = CUSTOM_EXCLUSIONS.read() {
+        for protected in excl.iter() {
+            if &norm == protected || norm.starts_with(&format!("{protected}\\")) {
+                return true;
+            }
+        }
+    }
+    let resolved = PathBuf::from(&norm);
+    for comp in resolved.components() {
+        let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        if is_protected_secret_dir_name(&seg) {
+            return true;
+        }
+    }
+    if let Some(fname) = resolved.file_name().and_then(|s| s.to_str()) {
+        if is_protected_secret_file_name(&fname.to_ascii_lowercase()) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -484,8 +690,14 @@ pub fn clean_directory_contents(
     prefix_filter: Option<&str>,
 ) -> Result<CleanOutcome, String> {
     let ext_dir = to_extended_path(dir);
-    if fs::symlink_metadata(&ext_dir).is_err() {
+    let Ok(meta) = fs::symlink_metadata(&ext_dir) else {
         return Ok(CleanOutcome::default());
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to traverse symlink/junction directory: {}",
+            dir.display()
+        ));
     }
 
     let cutoff = min_age_hours.map(|h| {
@@ -551,7 +763,9 @@ mod tests {
         assert!(assert_safe_to_delete(Path::new("C:\\")).is_err());
         assert!(assert_safe_to_delete(Path::new("C:\\Windows\\System32")).is_err());
         assert!(assert_safe_to_delete(Path::new("C:\\Windows\\System32\\cmd.exe")).is_err());
-        assert!(assert_safe_to_delete(Path::new("C:\\Temp\\..\\Windows\\System32\\cmd.exe")).is_err());
+        assert!(
+            assert_safe_to_delete(Path::new("C:\\Temp\\..\\Windows\\System32\\cmd.exe")).is_err()
+        );
         assert!(assert_safe_to_delete(Path::new("C:\\Windows\\WinSxS\\abc")).is_err());
         assert!(assert_safe_to_delete(Path::new("D:\\Projects\\app\\.git")).is_err());
         assert!(assert_safe_to_delete(Path::new("D:\\Projects\\app\\.env")).is_err());
@@ -583,5 +797,45 @@ mod tests {
         let empty_out = delete_path_safe(&empty, DeleteMode::Permanent).unwrap();
         assert_eq!(empty_out.items_removed, 1);
         assert!(!empty.exists());
+    }
+
+    #[test]
+    fn safety_kernel_blocks_parent_dir_containing_secrets_vcs_or_custom_exclusions() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Parent containing .git folder must be blocked for both DryRun and Permanent
+        let repo_parent = tmp.path().join("my_repo_parent");
+        fs::create_dir_all(repo_parent.join("sub").join(".git")).unwrap();
+        let err_git = assert_safe_to_delete(&repo_parent).unwrap_err();
+        assert!(err_git.contains(".git"), "unexpected error: {err_git}");
+        assert!(delete_path_safe(&repo_parent, DeleteMode::DryRun).is_err());
+
+        // 2. Parent containing .env.local secret file must be blocked
+        let env_parent = tmp.path().join("env_parent");
+        fs::create_dir_all(&env_parent).unwrap();
+        fs::write(env_parent.join(".env.local"), "SECRET=1").unwrap();
+        let err_env = assert_safe_to_delete(&env_parent).unwrap_err();
+        assert!(
+            err_env.contains(".env.local"),
+            "unexpected error: {err_env}"
+        );
+
+        // 3. Parent containing SSH private key must be blocked
+        let ssh_parent = tmp.path().join("ssh_parent");
+        fs::create_dir_all(&ssh_parent).unwrap();
+        fs::write(ssh_parent.join("id_ed25519"), "KEY").unwrap();
+        assert!(assert_safe_to_delete(&ssh_parent).is_err());
+
+        // 4. Parent containing a user custom exclusion must be blocked
+        let excl_parent = tmp.path().join("work_root");
+        let excl_child = excl_parent.join("important_docs");
+        fs::create_dir_all(&excl_child).unwrap();
+        set_custom_exclusions(&[excl_child.to_string_lossy().into_owned()]);
+        let err_excl = assert_safe_to_delete(&excl_parent).unwrap_err();
+        assert!(
+            err_excl.to_ascii_lowercase().contains("important_docs"),
+            "unexpected error: {err_excl}"
+        );
+        set_custom_exclusions(&[]);
     }
 }

@@ -49,24 +49,25 @@ fn load_window_icon() -> Option<window::Icon> {
 }
 
 pub fn main() -> iced::Result {
-    let mut app_builder = iced::application(MinCleanApp::boot, MinCleanApp::update, MinCleanApp::view)
-        .title(MinCleanApp::title)
-        .theme(MinCleanApp::theme)
-        .style(MinCleanApp::style)
-        .subscription(MinCleanApp::subscription)
-        .default_font(theme::INTER)
-        .window(window::Settings {
-            size: Size::new(1360.0, 840.0),
-            min_size: Some(Size::new(1040.0, 660.0)),
-            decorations: false,
-            transparent: true,
-            resizable: true,
-            position: window::Position::Centered,
-            icon: load_window_icon(),
-            ..Default::default()
-        });
+    let mut app_builder =
+        iced::application(MinCleanApp::boot, MinCleanApp::update, MinCleanApp::view)
+            .title(MinCleanApp::title)
+            .theme(MinCleanApp::theme)
+            .style(MinCleanApp::style)
+            .subscription(MinCleanApp::subscription)
+            .default_font(theme::INTER)
+            .window(window::Settings {
+                size: Size::new(1360.0, 840.0),
+                min_size: Some(Size::new(1040.0, 660.0)),
+                decorations: false,
+                transparent: true,
+                resizable: true,
+                position: window::Position::Centered,
+                icon: load_window_icon(),
+                ..Default::default()
+            });
 
-    for font_bytes in minstudio_ui::fonts::ALL_FONT_BYTES {
+    for font_bytes in minstudio_ui::fonts::CORE_FONT_BYTES {
         app_builder = app_builder.font(*font_bytes);
     }
 

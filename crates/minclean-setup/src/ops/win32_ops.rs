@@ -186,6 +186,30 @@ fn scope_hkey(scope: InstallScope) -> windows_sys::Win32::System::Registry::HKEY
 }
 
 #[cfg(windows)]
+fn expand_env_strings(raw: &str) -> String {
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let wide = wide_null(raw);
+    let needed = unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return raw.to_string();
+    }
+    let mut buf = vec![0u16; needed as usize + 2];
+    let written =
+        unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if written == 0 {
+        return raw.to_string();
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    OsString::from_wide(&buf[..len])
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(windows)]
 fn reg_read_string(
     root: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
@@ -236,10 +260,15 @@ fn reg_read_string(
         return None;
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let s = OsString::from_wide(&buf[..len])
+    let raw_s = OsString::from_wide(&buf[..len])
         .to_string_lossy()
         .trim()
         .to_string();
+    let s = if val_type == REG_EXPAND_SZ {
+        expand_env_strings(&raw_s).trim().to_string()
+    } else {
+        raw_s
+    };
     if s.is_empty() {
         None
     } else {
@@ -335,7 +364,9 @@ fn reg_write_string(
     };
     unsafe { RegCloseKey(hkey) };
     if set_res != ERROR_SUCCESS {
-        return Err(format!("RegSetValueExW failed for {subkey} (code {set_res})"));
+        return Err(format!(
+            "RegSetValueExW failed for {subkey} (code {set_res})"
+        ));
     }
     Ok(())
 }
@@ -385,14 +416,16 @@ fn reg_write_dword(
     };
     unsafe { RegCloseKey(hkey) };
     if set_res != ERROR_SUCCESS {
-        return Err(format!("RegSetValueExW failed for {subkey} (code {set_res})"));
+        return Err(format!(
+            "RegSetValueExW failed for {subkey} (code {set_res})"
+        ));
     }
     Ok(())
 }
 
 #[cfg(windows)]
 fn reg_delete_tree(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) {
-    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegDeleteKeyW};
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW};
     let sub_w = wide_null(subkey);
     unsafe {
         let _ = RegDeleteTreeW(root, sub_w.as_ptr());
@@ -400,14 +433,36 @@ fn reg_delete_tree(root: windows_sys::Win32::System::Registry::HKEY, subkey: &st
     }
 }
 
+fn norm_path_key(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
 /// Detects an existing MinClean installation in HKCU or HKLM (or in the directory of `Uninstall.exe`).
+/// When `prefer_current_dir` is true (used by `Uninstall.exe`), matches the hive whose `InstallDir`
+/// equals the directory containing the running executable first so dual HKCU+HKLM installs never
+/// uninstall the wrong scope!
 pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<ExistingInstall> {
+    detect_existing_install_impl(preferred_scope, false)
+}
+
+pub fn detect_existing_install_for_uninstaller() -> Option<ExistingInstall> {
+    detect_existing_install_impl(None, true)
+}
+
+fn detect_existing_install_impl(
+    preferred_scope: Option<InstallScope>,
+    prefer_current_dir: bool,
+) -> Option<ExistingInstall> {
     #[cfg(windows)]
     {
         let order = match preferred_scope {
             Some(InstallScope::AllUsers) => [InstallScope::AllUsers, InstallScope::CurrentUser],
             _ => [InstallScope::CurrentUser, InstallScope::AllUsers],
         };
+        let mut found: Vec<ExistingInstall> = Vec::new();
         for scope in order {
             let root = scope_hkey(scope);
             if let Some(dir_str) = reg_read_string(root, r"Software\MinClean", "InstallDir") {
@@ -427,7 +482,7 @@ pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<
                 let ctx = reg_read_dword(root, r"Software\MinClean", "RegisterContextMenu")
                     .map(|v| v != 0)
                     .unwrap_or(true);
-                return Some(ExistingInstall {
+                found.push(ExistingInstall {
                     scope,
                     install_dir: dir,
                     version,
@@ -437,6 +492,24 @@ pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<
                 });
             }
         }
+
+        if prefer_current_dir {
+            if let Some(exe_dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+            {
+                let cur_norm = norm_path_key(&exe_dir);
+                if let Some(exact) = found
+                    .iter()
+                    .find(|ex| norm_path_key(&ex.install_dir) == cur_norm)
+                {
+                    return Some(exact.clone());
+                }
+            }
+        }
+        if let Some(first) = found.into_iter().next() {
+            return Some(first);
+        }
     }
 
     // Fallback when running Uninstall.exe directly from an installation directory
@@ -445,7 +518,11 @@ pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<
             if parent.join("MinClean.exe").exists() {
                 let scope = if let Some(pf) = std::env::var_os("ProgramFiles") {
                     let pf_low = PathBuf::from(pf).to_string_lossy().to_ascii_lowercase();
-                    if parent.to_string_lossy().to_ascii_lowercase().starts_with(&pf_low) {
+                    if parent
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .starts_with(&pf_low)
+                    {
                         InstallScope::AllUsers
                     } else {
                         InstallScope::CurrentUser
@@ -669,7 +746,8 @@ pub fn create_shortcut(
 
     #[repr(C)]
     struct IShellLinkWVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
         add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         get_path: *const c_void,
@@ -694,7 +772,8 @@ pub fn create_shortcut(
 
     #[repr(C)]
     struct IPersistFileVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
         add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         get_class_id: *const c_void,
@@ -755,7 +834,9 @@ pub fn create_shortcut(
                 Ok(())
             }
         } else {
-            Err(format!("QueryInterface(IPersistFile) failed: 0x{hr_qi:08X}"))
+            Err(format!(
+                "QueryInterface(IPersistFile) failed: 0x{hr_qi:08X}"
+            ))
         };
 
         (vtbl.release)(sl_ptr);
@@ -1080,29 +1161,50 @@ where
         });
     })?;
 
-    // Stage 2: Atomic swap into MinClean.exe + write clean stripped Uninstall.exe (~1 MB)
+    // Stage 2: Crash-safe atomic swap into MinClean.exe (with rollback) + stripped Uninstall.exe (~1 MB)
     on_progress(ProgressUpdate {
         stage: InstallStage::WritingFiles,
         fraction: 0.74,
     });
 
-    if target_exe.exists() {
-        let _ = fs::remove_file(&target_exe);
+    let backup_exe = opts.install_dir.join("MinClean.exe.install_bak");
+    let _ = fs::remove_file(&backup_exe);
+    let had_old_exe = target_exe.exists();
+    if had_old_exe {
+        fs::rename(&target_exe, &backup_exe).map_err(|e| {
+            let _ = fs::remove_file(&staged_exe);
+            format!("Cannot replace MinClean.exe (file may be in use): {e}")
+        })?;
     }
-    fs::rename(&staged_exe, &target_exe).map_err(|e| {
+    if let Err(e) = fs::rename(&staged_exe, &target_exe) {
+        if had_old_exe {
+            let _ = fs::rename(&backup_exe, &target_exe);
+        }
         let _ = fs::remove_file(&staged_exe);
-        format!("Cannot install MinClean.exe (file may be in use): {e}")
-    })?;
+        return Err(format!("Cannot install MinClean.exe (rolled back): {e}"));
+    }
+    if had_old_exe {
+        let _ = fs::remove_file(&backup_exe);
+    }
 
     let staged_uninst = opts.install_dir.join("Uninstall.exe.staging");
     sfx::write_stripped_uninstaller(self_exe, trailer, &staged_uninst)?;
-    if target_uninst.exists() {
-        let _ = fs::remove_file(&target_uninst);
+    let backup_uninst = opts.install_dir.join("Uninstall.exe.install_bak");
+    let _ = fs::remove_file(&backup_uninst);
+    let had_old_uninst = target_uninst.exists();
+    if had_old_uninst {
+        let _ = fs::rename(&target_uninst, &backup_uninst);
     }
-    fs::rename(&staged_uninst, &target_uninst).map_err(|e| {
+    if let Err(e) = fs::rename(&staged_uninst, &target_uninst) {
+        if had_old_uninst {
+            let _ = fs::rename(&backup_uninst, &target_uninst);
+        }
         let _ = fs::remove_file(&staged_uninst);
-        format!("Cannot install Uninstall.exe: {e}")
-    })?;
+        return Err(format!("Cannot install Uninstall.exe: {e}"));
+    }
+    if had_old_uninst {
+        let _ = fs::remove_file(&backup_uninst);
+    }
 
     on_progress(ProgressUpdate {
         stage: InstallStage::RegisteringWindows,
@@ -1117,13 +1219,13 @@ where
         let exe_str = target_exe.to_string_lossy().into_owned();
         let uninst_str = target_uninst.to_string_lossy().into_owned();
 
-        let _ = reg_write_string(root, r"Software\MinClean", Some("InstallDir"), &dir_str);
-        let _ = reg_write_string(
+        reg_write_string(root, r"Software\MinClean", Some("InstallDir"), &dir_str)?;
+        reg_write_string(
             root,
             r"Software\MinClean",
             Some("InstallScope"),
             opts.scope.as_str(),
-        );
+        )?;
         let _ = reg_write_dword(
             root,
             r"Software\MinClean",
@@ -1145,27 +1247,27 @@ where
 
         let est_kb = ((trailer.uncompressed_size + trailer.payload_offset) / 1024) as u32;
         let uninst_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean";
-        let _ = reg_write_string(
+        reg_write_string(
             root,
             uninst_key,
             Some("DisplayName"),
             "MinClean (Studio Aurora Native)",
-        );
-        let _ = reg_write_string(root, uninst_key, Some("Publisher"), "MinClean");
-        let _ = reg_write_string(root, uninst_key, Some("DisplayVersion"), &trailer.version);
-        let _ = reg_write_string(root, uninst_key, Some("InstallLocation"), &dir_str);
+        )?;
+        reg_write_string(root, uninst_key, Some("Publisher"), "MinClean")?;
+        reg_write_string(root, uninst_key, Some("DisplayVersion"), &trailer.version)?;
+        reg_write_string(root, uninst_key, Some("InstallLocation"), &dir_str)?;
         let _ = reg_write_string(
             root,
             uninst_key,
             Some("DisplayIcon"),
             &format!("{exe_str},0"),
         );
-        let _ = reg_write_string(
+        reg_write_string(
             root,
             uninst_key,
             Some("UninstallString"),
             &format!("\"{uninst_str}\""),
-        );
+        )?;
         let _ = reg_write_string(
             root,
             uninst_key,
@@ -1257,7 +1359,7 @@ pub fn spawn_self_deleting_uninstall_worker(
     purge_data: bool,
     silent: bool,
     lang: Lang,
-) -> Result<(), String> {
+) -> Result<std::process::Child, String> {
     let cur_exe = std::env::current_exe().map_err(|e| format!("Cannot locate uninstaller: {e}"))?;
     let temp_exe = std::env::temp_dir().join(format!("MinClean_Uninst_{}.exe", std::process::id()));
     fs::copy(&cur_exe, &temp_exe).map_err(|e| format!("Failed staging temp uninstaller: {e}"))?;
@@ -1280,8 +1382,7 @@ pub fn spawn_self_deleting_uninstall_worker(
     Command::new(&temp_exe)
         .args(&args)
         .spawn()
-        .map_err(|e| format!("Failed starting uninstall worker: {e}"))?;
-    Ok(())
+        .map_err(|e| format!("Failed starting uninstall worker: {e}"))
 }
 
 /// Executes the actual file, shortcut, context menu, and Registry removal (runs from temp copy).
@@ -1290,6 +1391,8 @@ pub fn execute_uninstall_worker(
     scope: InstallScope,
     purge_data: bool,
 ) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+
     // Wait briefly for the parent Uninstall.exe inside install_dir to finish exiting
     let target_uninst = install_dir.join("Uninstall.exe");
     for _ in 0..20 {
@@ -1300,8 +1403,8 @@ pub fn execute_uninstall_worker(
     }
 
     let target_exe = install_dir.join("MinClean.exe");
-    if !find_running_minclean_pids(&target_exe).is_empty() {
-        let _ = close_running_minclean(&target_exe);
+    if !find_running_minclean_pids(&target_exe).is_empty() && !close_running_minclean(&target_exe) {
+        errors.push("MinClean.exe is still running and could not be closed".to_string());
     }
 
     // Remove shortcuts
@@ -1322,29 +1425,49 @@ pub fn execute_uninstall_worker(
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean",
         );
         reg_delete_tree(root, r"Software\MinClean");
+        if reg_read_string(root, r"Software\MinClean", "InstallDir").is_some() {
+            errors.push(
+                "Failed removing Registry entries (Administrator rights required)".to_string(),
+            );
+        }
     }
 
     // Remove binaries & empty install directory
-    let _ = fs::remove_file(&target_exe);
-    let _ = fs::remove_file(&target_uninst);
+    if target_exe.exists() {
+        if let Err(e) = fs::remove_file(&target_exe) {
+            errors.push(format!("Cannot remove MinClean.exe: {e}"));
+        }
+    }
+    if target_uninst.exists() {
+        if let Err(e) = fs::remove_file(&target_uninst) {
+            errors.push(format!("Cannot remove Uninstall.exe: {e}"));
+        }
+    }
     let _ = fs::remove_file(install_dir.join("MinClean.exe.old"));
+    let _ = fs::remove_file(install_dir.join("MinClean.exe.install_bak"));
+    let _ = fs::remove_file(install_dir.join("Uninstall.exe.install_bak"));
     let _ = fs::remove_dir(install_dir);
 
     // Optional user data removal (%LOCALAPPDATA%\MinClean)
     if purge_data {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let data_dir = PathBuf::from(local).join("MinClean");
-            let _ = fs::remove_dir_all(&data_dir);
+            if data_dir.exists() {
+                if let Err(e) = fs::remove_dir_all(&data_dir) {
+                    errors.push(format!("Cannot purge user data: {e}"));
+                }
+            }
         }
     }
 
-    // Schedule self-deletion of the temporary uninstaller executable
-    schedule_temp_self_delete();
+    if !errors.is_empty() {
+        return Err(errors.join(" | "));
+    }
     Ok(())
 }
 
 #[cfg(windows)]
-fn schedule_temp_self_delete() {
+pub fn schedule_temp_self_delete() {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 
@@ -1353,7 +1476,11 @@ fn schedule_temp_self_delete() {
     if let Ok(cur) = std::env::current_exe() {
         let cur_w = wide_path(&cur);
         unsafe {
-            let _ = MoveFileExW(cur_w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+            let _ = MoveFileExW(
+                cur_w.as_ptr(),
+                std::ptr::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            );
         }
         let path_str = cur.to_string_lossy().replace('"', "");
         let cmd_str = format!("ping -n 2 127.0.0.1 >nul & del /f /q \"{path_str}\"");
@@ -1365,7 +1492,7 @@ fn schedule_temp_self_delete() {
 }
 
 #[cfg(not(windows))]
-fn schedule_temp_self_delete() {}
+pub fn schedule_temp_self_delete() {}
 
 pub fn format_size_short(bytes: u64) -> String {
     const KB: f64 = 1024.0;

@@ -11,11 +11,12 @@ use crate::fonts::{MONO_MEDIUM, UI_MEDIUM, UI_SEMIBOLD};
 use crate::shaders::vision_backdrop;
 use crate::theme::{
     StudioTheme, badge_pill_style, bottom_dock_style, dock_item_style,
-    floating_dock_style_expanded, ghost_btn_style, glass_scrollable_style, window_shell_style,
+    floating_dock_style_expanded, ghost_btn_style, glass_scrollable_style, to_iced,
+    window_shell_style,
 };
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, stack, text};
 use iced::{Alignment, Color, Element, Length, Padding};
-use minstudio_tokens::DOCK_METRICS;
+use minstudio_tokens::{DOCK_METRICS, RgbaColor, best_contrast_ink};
 
 /// Hover-expand and Pin state for the Left Floating Vertical Pill Dock.
 #[derive(Debug, Clone, Copy)]
@@ -90,7 +91,8 @@ impl FloatingDockState {
         self.pinned = !self.pinned;
     }
 
-    /// Advances exponential spring interpolation (`60px <-> 208px`).
+    /// Advances exponential spring interpolation (`60px <-> 208px`), snapping cleanly to `target`
+    /// as soon as it enters the convergence epsilon so `OpticalLite` never stalls off-target.
     /// Returns `true` if `width` changed.
     pub fn tick(&mut self, dt_sec: f32) -> bool {
         let target = self.target_width();
@@ -104,6 +106,9 @@ impl FloatingDockState {
         }
         let factor = 1.0 - (-18.0 * dt_sec.clamp(0.001, 0.1)).exp();
         self.width += diff * factor;
+        if (target - self.width).abs() <= 0.35 {
+            self.width = target;
+        }
         true
     }
 
@@ -143,16 +148,20 @@ pub fn left_floating_dock<'a, Message: Clone + 'a>(
     let mut list = column![].spacing(4).width(Length::Fill);
 
     for item in items {
-        let orb = container(
-            text(item.monogram)
-                .font(MONO_MEDIUM)
-                .size(10.0)
-                .color(if item.active {
-                    theme.text_on_accent
-                } else {
-                    theme.text_primary
-                }),
-        )
+        // Compute WCAG-optimal foreground ink directly against each orb's own accent color!
+        let active_orb_ink = to_iced(best_contrast_ink(RgbaColor::new(
+            item.accent.r,
+            item.accent.g,
+            item.accent.b,
+            1.0,
+        )));
+        let orb = container(text(item.monogram).font(MONO_MEDIUM).size(10.0).color(
+            if item.active {
+                active_orb_ink
+            } else {
+                theme.text_primary
+            },
+        ))
         .width(Length::Fixed(30.0))
         .height(Length::Fixed(30.0))
         .align_x(iced::alignment::Horizontal::Center)
@@ -175,7 +184,7 @@ pub fn left_floating_dock<'a, Message: Clone + 'a>(
                 }
             },
             if item.active {
-                theme.text_on_accent
+                active_orb_ink
             } else {
                 theme.text_primary
             },
@@ -238,7 +247,11 @@ pub fn left_floating_dock<'a, Message: Clone + 'a>(
 
     let pin_label = if show_labels {
         if state.pinned {
-            if is_vi { "Bỏ ghim Dock" } else { "Unpin Dock" }
+            if is_vi {
+                "Bỏ ghim Dock"
+            } else {
+                "Unpin Dock"
+            }
         } else if is_vi {
             "Ghim cố định"
         } else {
@@ -315,7 +328,9 @@ pub struct SpatialShellProps<'a, Message> {
 /// - Z1: Borderless Spatial Header + Main Content with non-reflowing gutter
 /// - Z2: Floating Left Hover-Expand Pill Dock + Optional Bottom Floating Action Dock
 /// - Z3: Optional Elevated Modal Overlay (e.g. Command Palette `Ctrl+K`)
-pub fn spatial_shell<'a, Message: 'a>(props: SpatialShellProps<'a, Message>) -> Element<'a, Message> {
+pub fn spatial_shell<'a, Message: 'a>(
+    props: SpatialShellProps<'a, Message>,
+) -> Element<'a, Message> {
     let t = props.theme;
     let margin = DOCK_METRICS.margin;
     let left_gutter = props.dock_state.reserved_left_gutter();
@@ -352,7 +367,7 @@ pub fn spatial_shell<'a, Message: 'a>(props: SpatialShellProps<'a, Message>) -> 
         .width(Length::Shrink)
         .height(Length::Fill)
         .padding(Padding {
-            top: DOCK_METRICS.header_height + 10.0,
+            top: DOCK_METRICS.header_height.max(t.palette.titlebar_height) + 10.0,
             right: 0.0,
             bottom: if has_bottom {
                 DOCK_METRICS.bottom_height + margin * 1.6
@@ -414,7 +429,14 @@ mod tests {
         for _ in 0..60 {
             s.tick(0.016);
         }
-        assert!((s.width - DOCK_METRICS.expanded_width).abs() < 0.5);
+        assert_eq!(s.width, DOCK_METRICS.expanded_width);
+        assert!(!s.is_animating());
+
+        s.set_hovered(false);
+        for _ in 0..60 {
+            s.tick(0.016);
+        }
+        assert_eq!(s.width, DOCK_METRICS.collapsed_width);
         assert!(!s.is_animating());
 
         s.toggle_pin();

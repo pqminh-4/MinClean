@@ -1,27 +1,20 @@
 use iced::border;
 use iced::gradient::Linear;
 use iced::widget::{button, container, scrollable, text_input};
-use iced::{Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, Vector};
+use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
+pub use minstudio_ui::bento_tile;
 use minstudio_ui::theme::{
     bento_card_style, glass_input_style, glass_scrollable_style, primary_btn_style,
 };
-pub use minstudio_ui::bento_tile;
 use minstudio_ui::{AppId, BackdropBlurMode, LayoutPreset, StudioTheme, ThemeMode};
 
 /// Approved MinDesign v3.2 architectural preset for MinClean: Option 1 — Spatial Bento.
 pub const LAYOUT_PRESET: LayoutPreset = LayoutPreset::default_for_app(AppId::MinClean);
 
-// === MINDESIGN v3.1 TYPOGRAPHY (Backed by minstudio_ui::fonts::ALL_FONT_BYTES) ===
+// === MINDESIGN v3.2 TYPOGRAPHY (Backed by minstudio_ui::fonts::CORE_FONT_BYTES) ===
 pub use minstudio_ui::fonts::{
-    DISPLAY_BOLD, DISPLAY_SEMIBOLD, MONO_MEDIUM, UI_MEDIUM as INTER_MEDIUM, UI_REGULAR as INTER,
-    UI_SEMIBOLD as INTER_SEMIBOLD,
-};
-
-pub const INTER_BOLD: Font = Font {
-    family: iced::font::Family::Name("Inter"),
-    weight: iced::font::Weight::Bold,
-    stretch: iced::font::Stretch::Normal,
-    style: iced::font::Style::Normal,
+    DISPLAY_BOLD, DISPLAY_SEMIBOLD, MONO_MEDIUM, UI_BOLD as INTER_BOLD, UI_MEDIUM as INTER_MEDIUM,
+    UI_REGULAR as INTER, UI_SEMIBOLD as INTER_SEMIBOLD,
 };
 
 // === PERSISTENCE CODECS FOR THEME MODE & DWM BLUR MODE ===
@@ -131,7 +124,11 @@ pub fn aurora_ring_color(index: usize, is_dark: bool) -> Color {
         Color::from_rgb(0.851, 0.467, 0.024), // Deep Amber #D97706
         Color::from_rgb(0.145, 0.388, 0.922), // Deep Blue #2563EB
     ];
-    let pal = if is_dark { &DARK_PALETTE } else { &LIGHT_PALETTE };
+    let pal = if is_dark {
+        &DARK_PALETTE
+    } else {
+        &LIGHT_PALETTE
+    };
     pal[index % pal.len()]
 }
 
@@ -234,8 +231,11 @@ pub fn bento_inset_btn_style(
     accent: Color,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if t.is_lite {
+        let bg = if disabled {
+            with_alpha(t.surface_inset, 0.45)
+        } else if t.is_lite {
             if hovered {
                 t.surface_card_hover
             } else {
@@ -254,9 +254,13 @@ pub fn bento_inset_btn_style(
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: t.text_primary,
+            text_color: if disabled {
+                t.text_muted
+            } else {
+                t.text_primary
+            },
             border: Border {
-                color: if hovered {
+                color: if hovered && !disabled {
                     with_alpha(accent, if t.is_dark { 0.56 } else { 0.48 })
                 } else {
                     t.border_hairline
@@ -529,22 +533,34 @@ pub fn modal_backdrop_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Sty
 /// crystal-clear and WCAG AAA legible even over busy wallpapers in 0-Blur ClearGlass mode.
 pub fn modal_card_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
     move |_| {
-        let dense = t.glass.menu_expanded_frost.clamp(0.86, 0.98);
+        let dense = t.glass.menu_expanded_frost.clamp(0.65, 0.98);
         let bg = if t.is_lite {
             Background::Color(t.surface_elevated)
         } else if t.is_dark {
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.60))
-                    .add_stop(0.0, Color::from_rgba(0.11, 0.15, 0.25, (dense - 0.03).max(0.84)))
+                    .add_stop(
+                        0.0,
+                        Color::from_rgba(0.11, 0.15, 0.25, (dense - 0.03).max(0.62)),
+                    )
                     .add_stop(0.45, Color::from_rgba(0.055, 0.082, 0.155, dense))
-                    .add_stop(1.0, Color::from_rgba(0.032, 0.050, 0.105, (dense + 0.03).min(0.98))),
+                    .add_stop(
+                        1.0,
+                        Color::from_rgba(0.032, 0.050, 0.105, (dense + 0.03).min(0.98)),
+                    ),
             ))
         } else {
             Background::Gradient(Gradient::Linear(
                 Linear::new(Radians(2.60))
-                    .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, (dense + 0.04).min(0.99)))
+                    .add_stop(
+                        0.0,
+                        Color::from_rgba(1.0, 1.0, 1.0, (dense + 0.04).min(0.99)),
+                    )
                     .add_stop(0.48, Color::from_rgba(0.968, 0.984, 1.0, dense))
-                    .add_stop(1.0, Color::from_rgba(0.935, 0.965, 1.0, (dense + 0.02).min(0.98))),
+                    .add_stop(
+                        1.0,
+                        Color::from_rgba(0.935, 0.965, 1.0, (dense + 0.02).min(0.98)),
+                    ),
             ))
         };
 
@@ -591,16 +607,21 @@ pub fn drive_pill_btn(
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if active {
+            background: Some(Background::Color(if disabled {
+                with_alpha(t.surface_subtle, 0.45)
+            } else if active {
                 t.accent_soft
             } else if hovered {
                 t.surface_card_hover
             } else {
                 t.surface_subtle
             })),
-            text_color: if active {
+            text_color: if disabled {
+                with_alpha(t.text_muted, 0.55)
+            } else if active {
                 t.accent_text
             } else if hovered {
                 t.text_primary
@@ -608,7 +629,9 @@ pub fn drive_pill_btn(
                 t.text_secondary
             },
             border: Border {
-                color: if active {
+                color: if disabled {
+                    with_alpha(t.border_hairline, 0.50)
+                } else if active {
                     t.accent_border
                 } else if hovered {
                     t.border_strong
@@ -626,20 +649,27 @@ pub fn drive_pill_btn(
 
 pub fn ghost_pill_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if hovered {
+            background: Some(Background::Color(if disabled {
+                with_alpha(t.surface_subtle, 0.40)
+            } else if hovered {
                 t.surface_card_hover
             } else {
                 t.surface_subtle
             })),
-            text_color: if hovered {
+            text_color: if disabled {
+                with_alpha(t.text_muted, 0.55)
+            } else if hovered {
                 t.text_primary
             } else {
                 t.text_secondary
             },
             border: Border {
-                color: if hovered {
+                color: if disabled {
+                    with_alpha(t.border_hairline, 0.50)
+                } else if hovered {
                     t.border_strong
                 } else {
                     t.border_hairline
@@ -659,9 +689,16 @@ pub fn accent_soft_btn(
     accent_fg: Color,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let fill_a = if t.is_dark {
-            if hovered { 0.26 } else { 0.15 }
+        let fill_a = if disabled {
+            0.06
+        } else if t.is_dark {
+            if hovered {
+                0.26
+            } else {
+                0.15
+            }
         } else if hovered {
             0.20
         } else {
@@ -669,9 +706,22 @@ pub fn accent_soft_btn(
         };
         button::Style {
             background: Some(Background::Color(with_alpha(accent_bg, fill_a))),
-            text_color: accent_fg,
+            text_color: if disabled {
+                with_alpha(t.text_muted, 0.55)
+            } else {
+                accent_fg
+            },
             border: Border {
-                color: with_alpha(accent_bg, if hovered { 0.62 } else { 0.38 }),
+                color: with_alpha(
+                    accent_bg,
+                    if disabled {
+                        0.18
+                    } else if hovered {
+                        0.62
+                    } else {
+                        0.38
+                    },
+                ),
                 width: 1.0,
                 radius: border::Radius::from(10.0),
             },
@@ -687,6 +737,7 @@ pub fn cta_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Sty
 
 pub fn danger_cta_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered);
         let base = if t.is_dark {
             Color::from_rgb(0.910, 0.220, 0.345) // Deep crimson rose for crisp white text (>= 4.7:1)
@@ -694,18 +745,24 @@ pub fn danger_cta_btn(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> butt
             t.danger // #E11D48 (>= 4.6:1 with white text)
         };
         button::Style {
-            background: Some(Background::Color(if hovered {
+            background: Some(Background::Color(if disabled {
+                with_alpha(base, 0.35)
+            } else if hovered {
                 Color::from_rgb(0.950, 0.270, 0.395)
             } else {
                 base
             })),
-            text_color: Color::WHITE,
+            text_color: if disabled {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.55)
+            } else {
+                Color::WHITE
+            },
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                color: Color::from_rgba(1.0, 1.0, 1.0, if disabled { 0.10 } else { 0.22 }),
                 width: 1.0,
                 radius: border::Radius::from(999.0),
             },
-            shadow: if t.is_lite {
+            shadow: if t.is_lite || disabled {
                 Shadow::default()
             } else {
                 Shadow {
@@ -724,9 +781,10 @@ pub fn icon_action_btn(
     is_close: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if hovered {
+            background: Some(Background::Color(if !disabled && hovered {
                 if is_close {
                     t.danger_bg
                 } else {
@@ -735,7 +793,9 @@ pub fn icon_action_btn(
             } else {
                 Color::TRANSPARENT
             })),
-            text_color: if hovered {
+            text_color: if disabled {
+                with_alpha(t.text_muted, 0.45)
+            } else if hovered {
                 if is_close {
                     t.danger_text
                 } else {
@@ -745,7 +805,7 @@ pub fn icon_action_btn(
                 t.text_secondary
             },
             border: Border {
-                color: if hovered && is_close {
+                color: if !disabled && hovered && is_close {
                     t.danger
                 } else {
                     Color::TRANSPARENT
@@ -764,18 +824,25 @@ pub fn row_hover_btn(
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if active {
+            background: Some(Background::Color(if disabled {
+                Color::TRANSPARENT
+            } else if active {
                 t.accent_soft
             } else if hovered {
                 t.surface_subtle
             } else {
                 Color::TRANSPARENT
             })),
-            text_color: t.text_primary,
+            text_color: if disabled {
+                with_alpha(t.text_muted, 0.55)
+            } else {
+                t.text_primary
+            },
             border: Border {
-                color: if active {
+                color: if active && !disabled {
                     t.accent_border
                 } else {
                     Color::TRANSPARENT
@@ -793,7 +860,9 @@ pub fn input_style(t: StudioTheme) -> impl Fn(&Theme, text_input::Status) -> tex
     glass_input_style(t)
 }
 
-pub fn scrollable_style(t: StudioTheme) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+pub fn scrollable_style(
+    t: StudioTheme,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
     glass_scrollable_style(t)
 }
 

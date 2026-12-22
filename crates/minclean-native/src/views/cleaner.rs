@@ -1,4 +1,4 @@
-use crate::app::{Message, MinCleanApp, NavTab};
+use crate::app::{Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_count};
 use crate::icons;
 use crate::theme::{
@@ -37,21 +37,33 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         }
     }
 
-    let dev_cache_bytes: u64 = app.dev_global_caches.iter().map(|c| c.size_bytes).sum();
+    // H8 FIX: Only include genuinely cleanable dev caches (`!c.read_only_info`)
+    let dev_cache_bytes: u64 = app
+        .dev_global_caches
+        .iter()
+        .filter(|c| !c.read_only_info)
+        .map(|c| c.size_bytes)
+        .sum();
     let total_reclaim = win_bytes
         .saturating_add(gpu_bytes)
         .saturating_add(browser_bytes);
+    let selectable_count = app
+        .cleaner_targets
+        .iter()
+        .filter(|x| x.size_bytes > 0 && !x.access_denied)
+        .count();
     let selected_bytes: u64 = app
         .cleaner_targets
         .iter()
-        .filter(|x| app.cleaner_selected.contains(&x.id) && x.size_bytes > 0)
+        .filter(|x| app.cleaner_selected.contains(&x.id) && x.size_bytes > 0 && !x.access_denied)
         .map(|x| x.size_bytes)
         .sum();
     let selected_count = app
         .cleaner_targets
         .iter()
-        .filter(|x| app.cleaner_selected.contains(&x.id) && x.size_bytes > 0)
+        .filter(|x| app.cleaner_selected.contains(&x.id) && x.size_bytes > 0 && !x.access_denied)
         .count();
+    let all_selected = selectable_count > 0 && selected_count == selectable_count;
 
     let primary_drive = app
         .drives
@@ -59,7 +71,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .find(|d| d.is_system_drive)
         .or_else(|| app.drives.first());
 
-    // === LEFT FOCAL BENTO HERO CARD (120-TICK RADIAL SUNBURST + 3 SUB-TILES) ===
+    // === LEFT FOCAL BENTO HERO CARD ===
     let ring_max = win_bytes
         .max(gpu_bytes)
         .max(browser_bytes)
@@ -77,22 +89,22 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         OverviewRing {
             fraction: scale_ring(dev_cache_bytes),
             start_turn: 0.04,
-            color: t.accent_to, // #34D399 Emerald
+            color: t.accent_to,
         },
         OverviewRing {
             fraction: scale_ring(win_bytes),
             start_turn: 0.14,
-            color: t.accent_from, // #14B8A6 Mint
+            color: t.accent_from,
         },
         OverviewRing {
             fraction: scale_ring(gpu_bytes),
             start_turn: 0.56,
-            color: cyan_graphic(t), // #38BDF8 Sky
+            color: cyan_graphic(t),
         },
         OverviewRing {
             fraction: scale_ring(browser_bytes),
             start_turn: 0.72,
-            color: Color::from_rgb(0.176, 0.831, 0.749), // Bright Mint Teal
+            color: Color::from_rgb(0.176, 0.831, 0.749),
         },
     ];
 
@@ -104,7 +116,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let hero_label = if app.cleaner_scanning {
         l.t("ĐANG QUÉT", "SCANNING").to_string()
     } else if selected_count > 0 {
-        l.t("ĐÃ CHỌN DỌN", "RECLAIMABLE").to_string()
+        l.t("ĐÃ CHỌN DỌN", "SELECTED").to_string()
     } else {
         l.t("CÓ THỂ DỌN", "RECLAIMABLE").to_string()
     };
@@ -155,10 +167,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .width(Length::FillPortion(1))
         .padding([10, 12])
         .style(theme::bento_inset_btn_style(t, t.ok))
-        .on_press(Message::SetTab(NavTab::Dev)),
+        .on_press(Message::OpenDevGlobalCaches),
         container(
             column![
-                text(l.t("Windows Temp", "Windows Temp"))
+                text(l.t("Tệp tạm Windows", "Windows Temp"))
                     .size(11.0)
                     .font(INTER_MEDIUM)
                     .color(t.text_secondary),
@@ -191,34 +203,36 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     ]
     .spacing(10);
 
-    let mut hero_actions = row![
-        button(
-            row![
-                icons::refresh(13.0, t.accent_text),
-                text(if app.cleaner_scanning {
-                    l.t("Đang quét...", "Scanning...")
-                } else {
-                    l.t("Quét lại", "Rescan")
-                })
-                .size(11.5)
-                .font(INTER_MEDIUM),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-        )
-        .padding([7, 13])
-        .style(theme::ghost_pill_btn(t))
-        .on_press_maybe((!app.cleaner_scanning).then_some(Message::ScanSystemJunk)),
-    ]
+    let mut hero_actions = row![button(
+        row![
+            icons::refresh(13.0, t.accent_text),
+            text(if app.cleaner_scanning {
+                l.t("Đang quét...", "Scanning...")
+            } else {
+                l.t("Quét lại", "Rescan")
+            })
+            .size(11.5)
+            .font(INTER_MEDIUM),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    )
+    .padding([7, 13])
+    .style(theme::ghost_pill_btn(t))
+    .on_press_maybe((!app.cleaner_scanning).then_some(Message::ScanSystemJunk)),]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    if !app.cleaner_targets.is_empty() {
+    if selectable_count > 0 {
         hero_actions = hero_actions.push(
             button(
-                text(l.t("Chọn tất cả", "Select All"))
-                    .size(11.5)
-                    .font(INTER_MEDIUM),
+                text(if all_selected {
+                    l.t("Bỏ chọn tất cả", "Deselect All")
+                } else {
+                    l.t("Chọn tất cả", "Select All")
+                })
+                .size(11.5)
+                .font(INTER_MEDIUM),
             )
             .padding([7, 13])
             .style(theme::ghost_pill_btn(t))
@@ -250,7 +264,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .font(MONO_MEDIUM)
                     .color(t.text_muted),
                     text(l.t(
-                        "Sunburst 120-Vạch · Mint Cleanse",
+                        "Sunburst 120-Vạch · Dọn Thông Minh",
                         "120-Tick Radial Sunburst · Smart Clean"
                     ))
                     .size(15.5)
@@ -287,9 +301,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .padding(18)
     .style(theme::bento_hero_style(t));
 
-    // === RIGHT COLUMN: STACKED MODULAR SPATIAL BENTO CARDS ===
-
-    // 1. Top 2-Column KPI Bento Row (RECLAIMABLE NOW + DRIVE HEALTH)
+    // === RIGHT COLUMN ===
     let reclaim_kpi = bento_tile(
         t,
         15,
@@ -322,11 +334,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         } else {
             t.accent_from
         };
-        let bar_to = if free_pct < 12.0 {
-            t.warn
-        } else {
-            t.accent_to
-        };
+        let bar_to = if free_pct < 12.0 { t.warn } else { t.accent_to };
         let health_bar = container(
             row![
                 container(space::horizontal())
@@ -374,6 +382,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .spacing(6),
         )
     } else {
+        // P1 FIX: Do not show "Safe & recoverable" when Permanent mode is ON
         bento_tile(
             t,
             15,
@@ -394,9 +403,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 } else {
                     t.ok_text
                 }),
-                text(l.t("An toàn có thể khôi phục", "Safe & recoverable"))
-                    .size(11.0)
-                    .color(t.text_secondary),
+                text(if app.cleaner_permanent {
+                    l.t("Xóa trực tiếp không qua Thùng rác", "Bypasses Recycle Bin")
+                } else {
+                    l.t("An toàn có thể khôi phục", "Safe & recoverable")
+                })
+                .size(11.0)
+                .color(t.text_secondary),
             ]
             .spacing(5),
         )
@@ -408,7 +421,6 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     ]
     .spacing(12);
 
-    // 2. Middle Modular Bento Card: CLEANUP CATEGORIES (RECYCLE SAFE)
     let categories_header = row![
         text(if app.cleaner_permanent {
             l.t(
@@ -417,7 +429,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             )
         } else {
             l.t(
-                "DANH MỤC DỌN DẸP (RECYCLE SAFE)",
+                "DANH MỤC DỌN DẸP (AN TOÀN RECYCLE)",
                 "CLEANUP CATEGORIES (RECYCLE SAFE)",
             )
         })
@@ -438,7 +450,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 text(if app.cleaner_permanent {
                     l.t("Đổi sang Recycle Bin", "Switch to Recycle Bin")
                 } else {
-                    l.t("Recycle Bin · Bật Xóa vĩnh viễn", "Recycle Safe · Permanent")
+                    l.t(
+                        "Recycle Bin · Bật Xóa vĩnh viễn",
+                        "Recycle Safe · Permanent",
+                    )
                 })
                 .size(10.5)
                 .font(INTER_MEDIUM),
@@ -491,7 +506,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             ),
             (
                 CleanerCategory::GpuShader,
-                "GPU SHADER CACHES",
+                "BỘ NHỚ ĐỆM GPU SHADER",
                 "GPU SHADER CACHES",
                 t.ok_text,
                 t.accent_from,
@@ -524,6 +539,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let checked = app.cleaner_selected.contains(&item.id)
                     && item.size_bytes > 0
                     && !item.access_denied;
+                let expanded = app.cleaner_expanded.contains(&item.id);
                 let check_box = container(if checked {
                     Element::from(icons::check(11.0, check_ink))
                 } else {
@@ -553,14 +569,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
                 if item.requires_admin {
                     badges = badges.push(
-                        container(
-                            text("ADMIN")
-                                .size(9.0)
-                                .font(MONO_MEDIUM)
-                                .color(t.warn_text),
-                        )
-                        .padding([1, 5])
-                        .style(theme::pill_badge_style(t, t.warn)),
+                        container(text("ADMIN").size(9.0).font(MONO_MEDIUM).color(t.warn_text))
+                            .padding([1, 5])
+                            .style(theme::pill_badge_style(t, t.warn)),
                     );
                 }
                 if item.safety == SafetyLevel::Caution {
@@ -619,14 +630,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
                 let select_btn = button(
                     column![
-                        row![
-                            check_box,
-                            badges,
-                            space::horizontal(),
-                            size_el,
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
+                        row![check_box, badges, space::horizontal(), size_el]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                         progress_bar,
                         row![
                             text(desc.clone())
@@ -665,6 +671,20 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .style(theme::accent_soft_btn(t, t.warn, t.warn_text))
                         .on_press(Message::TriggerElevate)
                         .into()
+                } else if item.paths.len() > 1 {
+                    button(
+                        text(format!(
+                            "{} {}",
+                            item.paths.len(),
+                            if expanded { "▴" } else { "▾" }
+                        ))
+                        .size(10.5)
+                        .font(MONO_MEDIUM),
+                    )
+                    .padding([5, 8])
+                    .style(theme::ghost_pill_btn(t))
+                    .on_press(Message::ToggleCleanerExpand(item.id.clone()))
+                    .into()
                 } else if let Some(first_path) = item.paths.first() {
                     button(icons::external(13.0, t.text_secondary))
                         .padding(6)
@@ -675,7 +695,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     space::horizontal().width(Length::Fixed(0.0)).into()
                 };
 
-                let card = container(
+                let mut card_inner = Column::new().push(
                     row![select_btn, trailing_action]
                         .spacing(4)
                         .padding(Padding {
@@ -685,9 +705,39 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             left: 0.0,
                         })
                         .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .style(theme::selectable_card_style(t, checked, t.ok));
+                );
+
+                // P3: Expandable multi-path list so user can inspect/open every folder in a target!
+                if expanded && item.paths.len() > 1 {
+                    let mut paths_col = Column::new().spacing(4).padding(Padding {
+                        top: 0.0,
+                        right: 12.0,
+                        bottom: 10.0,
+                        left: 36.0,
+                    });
+                    for p in &item.paths {
+                        paths_col = paths_col.push(
+                            row![
+                                text(p.clone())
+                                    .size(10.0)
+                                    .font(MONO_MEDIUM)
+                                    .color(t.text_muted)
+                                    .width(Length::Fill),
+                                button(icons::external(11.5, t.text_secondary))
+                                    .padding(4)
+                                    .style(theme::icon_action_btn(t, false))
+                                    .on_press(Message::OpenInExplorer(p.clone())),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        );
+                    }
+                    card_inner = card_inner.push(paths_col);
+                }
+
+                let card = container(card_inner)
+                    .width(Length::Fill)
+                    .style(theme::selectable_card_style(t, checked, t.ok));
 
                 sec_col = sec_col.push(card);
             }
@@ -729,7 +779,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .padding(16)
     .style(theme::card_style(t));
 
-    // 3. Bottom Modular Safety Kernel + Smart Clean CTA Bento Card
+    // Bottom CTA Card
     let clean_cta: Element<'_, Message> = if selected_count > 0 {
         let label = format!(
             "{} {}",

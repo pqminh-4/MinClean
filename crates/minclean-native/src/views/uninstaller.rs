@@ -1,14 +1,15 @@
-use crate::app::{Message, MinCleanApp, UninstFilter, UninstSort};
-use crate::i18n::{format_bytes, format_install_date};
+use crate::app::{Message, MinCleanApp, SortDir, UninstFilter, UninstSort, UNINST_SEARCH_ID};
+use crate::i18n::{format_bytes, format_install_date, normalize_install_date_sort_key};
 use crate::icons;
 use crate::theme::{
-    self, cyan_text, violet_graphic, violet_text, DISPLAY_BOLD, INTER_MEDIUM, INTER_SEMIBOLD,
-    MONO_MEDIUM,
+    self, cyan_text, violet_graphic, violet_text, DISPLAY_BOLD, INTER_BOLD, INTER_MEDIUM,
+    INTER_SEMIBOLD, MONO_MEDIUM,
 };
+use crate::views::components::loading_spinner;
 use iced::border;
 use iced::widget::{
     button, column, container, image, mouse_area, opaque, row, scrollable, space, text, text_input,
-    Column,
+    Column, Id,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use minclean_core::uninstaller::{LeftoverConfidence, LeftoverKind};
@@ -24,7 +25,39 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .count();
     let win32_count = app.installed_apps.len().saturating_sub(store_count);
 
-    // Top Spatial Bento Header & Filter Card
+    let sort_label = |base: &'static str, kind: UninstSort| -> String {
+        if app.uninst_sort == kind {
+            format!("{base} {}", app.uninst_sort_dir.arrow())
+        } else {
+            base.to_string()
+        }
+    };
+
+    let mut search_group = row![text_input(
+        l.t(
+            "Tìm ứng dụng hoặc hãng (Ctrl+F)...",
+            "Search apps or publishers (Ctrl+F)..."
+        ),
+        &app.uninst_search,
+    )
+    .id(Id::new(UNINST_SEARCH_ID))
+    .on_input(Message::UninstSearchChanged)
+    .padding([7, 12])
+    .size(12.0)
+    .style(theme::input_style(t))
+    .width(Length::Fixed(240.0)),]
+    .spacing(5)
+    .align_y(Alignment::Center);
+
+    if !app.uninst_search.is_empty() {
+        search_group = search_group.push(
+            button(text("×").size(12.0).font(INTER_BOLD))
+                .padding([6, 9])
+                .style(theme::ghost_pill_btn(t))
+                .on_press(Message::UninstSearchChanged(String::new())),
+        );
+    }
+
     let header_card = container(
         column![
             row![
@@ -53,21 +86,28 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         )
                         .padding([2, 9])
                         .style(theme::pill_badge_style(t, t.accent_from)),
+                        if app.uninst_leftover_scanning {
+                            Element::from(
+                                row![
+                                    loading_spinner(15.0, app.phase, t),
+                                    text(l.t("Đang quét tàn dư...", "Scanning leftovers..."))
+                                        .size(10.5)
+                                        .font(MONO_MEDIUM)
+                                        .color(t.accent_text),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                        } else {
+                            space::horizontal().width(Length::Fixed(0.0)).into()
+                        },
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
                 ]
                 .spacing(3)
                 .width(Length::Fill),
-                text_input(
-                    l.t("Tìm ứng dụng hoặc hãng...", "Search apps or publishers..."),
-                    &app.uninst_search,
-                )
-                .on_input(Message::UninstSearchChanged)
-                .padding([7, 12])
-                .size(12.0)
-                .style(theme::input_style(t))
-                .width(Length::Fixed(240.0)),
+                search_group,
                 button(
                     row![
                         icons::refresh(13.5, t.accent_text),
@@ -130,24 +170,35 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 text(l.t("Sắp xếp:", "Sort:"))
                     .size(11.0)
                     .color(t.text_muted),
-                button(text(l.t("Dung lượng", "Size")).size(11.0).font(INTER_MEDIUM))
-                    .padding([5, 10])
-                    .style(theme::drive_pill_btn(
-                        t,
-                        app.uninst_sort == UninstSort::Size
-                    ))
-                    .on_press(Message::SetUninstSort(UninstSort::Size)),
-                button(text(l.t("Tên A-Z", "Name")).size(11.0).font(INTER_MEDIUM))
-                    .padding([5, 10])
-                    .style(theme::drive_pill_btn(
-                        t,
-                        app.uninst_sort == UninstSort::Name
-                    ))
-                    .on_press(Message::SetUninstSort(UninstSort::Name)),
                 button(
-                    text(l.t("Ngày cài", "Install Date"))
+                    text(sort_label(l.t("Dung lượng", "Size"), UninstSort::Size))
                         .size(11.0)
                         .font(INTER_MEDIUM)
+                )
+                .padding([5, 10])
+                .style(theme::drive_pill_btn(
+                    t,
+                    app.uninst_sort == UninstSort::Size
+                ))
+                .on_press(Message::SetUninstSort(UninstSort::Size)),
+                button(
+                    text(sort_label(l.t("Tên", "Name"), UninstSort::Name))
+                        .size(11.0)
+                        .font(INTER_MEDIUM)
+                )
+                .padding([5, 10])
+                .style(theme::drive_pill_btn(
+                    t,
+                    app.uninst_sort == UninstSort::Name
+                ))
+                .on_press(Message::SetUninstSort(UninstSort::Name)),
+                button(
+                    text(sort_label(
+                        l.t("Ngày cài", "Install Date"),
+                        UninstSort::Date
+                    ))
+                    .size(11.0)
+                    .font(INTER_MEDIUM)
                 )
                 .padding([5, 10])
                 .style(theme::drive_pill_btn(
@@ -169,7 +220,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         container(
             container(
                 column![
-                    icons::brand_orb(52.0),
+                    loading_spinner(48.0, app.phase, t),
                     text(l.t(
                         "Đang lập chỉ mục ứng dụng Win32 & Microsoft Store...",
                         "Indexing installed Win32 & Microsoft Store applications..."
@@ -209,9 +260,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             })
             .collect();
 
+        let asc = app.uninst_sort_dir == SortDir::Asc;
         match app.uninst_sort {
             UninstSort::Size => filtered.sort_by(|a, b| {
-                b.app
+                let ord = b
+                    .app
                     .estimated_size_bytes
                     .cmp(&a.app.estimated_size_bytes)
                     .then_with(|| {
@@ -219,15 +272,36 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .display_name
                             .to_ascii_lowercase()
                             .cmp(&b.app.display_name.to_ascii_lowercase())
-                    })
+                    });
+                if asc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
             }),
             UninstSort::Name => filtered.sort_by(|a, b| {
-                a.app
+                let ord = a
+                    .app
                     .display_name
                     .to_ascii_lowercase()
-                    .cmp(&b.app.display_name.to_ascii_lowercase())
+                    .cmp(&b.app.display_name.to_ascii_lowercase());
+                if asc {
+                    ord
+                } else {
+                    ord.reverse()
+                }
             }),
-            UninstSort::Date => filtered.sort_by(|a, b| b.app.install_date.cmp(&a.app.install_date)),
+            // P1 FIX: Normalize mixed YYYYMMDD / MM/DD/YYYY / YYYY-MM-DD formats before comparing!
+            UninstSort::Date => filtered.sort_by(|a, b| {
+                let ka = normalize_install_date_sort_key(&a.app.install_date);
+                let kb = normalize_install_date_sort_key(&b.app.install_date);
+                let ord = kb.cmp(&ka);
+                if asc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            }),
         }
 
         if filtered.is_empty() {
@@ -332,7 +406,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     sub_parts.push(item.app.install_location.clone());
                 }
                 let sub = if sub_parts.is_empty() {
-                    "Windows Application".to_string()
+                    l.t("Ứng dụng Windows", "Windows Application").to_string()
                 } else {
                     sub_parts.join(" · ")
                 };
@@ -353,26 +427,50 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     space::horizontal().width(Length::Fixed(0.0)).into()
                 };
 
+                // P3: Quiet Uninstall button when `quiet_uninstall_string` is available
+                let quiet_btn: Element<'_, Message> =
+                    if !item.app.quiet_uninstall_string.is_empty() && !item.app.is_store_app {
+                        button(
+                            text(l.t("Gỡ im lặng", "Quiet"))
+                                .size(10.5)
+                                .font(INTER_MEDIUM),
+                        )
+                        .padding([6, 10])
+                        .style(theme::ghost_pill_btn(t))
+                        .on_press_maybe(
+                            app.uninst_busy_id
+                                .is_none()
+                                .then(|| Message::LaunchAppUninstall(item.app.id.clone(), true)),
+                        )
+                        .into()
+                    } else {
+                        space::horizontal().width(Length::Fixed(0.0)).into()
+                    };
+
                 let card = container(
                     row![
                         icon_box,
-                        column![meta_row, text(sub).size(11.0).color(t.text_muted),]
+                        column![meta_row, text(sub).size(11.0).color(t.text_muted)]
                             .spacing(3)
                             .width(Length::Fill),
                         text(size_txt)
                             .size(12.5)
                             .font(MONO_MEDIUM)
                             .color(t.accent_text)
-                            .width(Length::Fixed(82.0)),
+                            .width(Length::Fixed(80.0)),
                         open_loc_el,
                         button(
                             text(l.t("Quét tàn dư", "Leftovers"))
                                 .size(11.0)
                                 .font(INTER_MEDIUM)
                         )
-                        .padding([6, 12])
+                        .padding([6, 11])
                         .style(theme::ghost_pill_btn(t))
-                        .on_press(Message::ScanAppLeftovers(item.app.clone(), false)),
+                        .on_press_maybe(
+                            (!app.uninst_leftover_scanning)
+                                .then(|| Message::ScanAppLeftovers(item.app.id.clone(), false))
+                        ),
+                        quiet_btn,
                         button(
                             row![
                                 icons::uninstall(13.0, t.danger_text),
@@ -392,10 +490,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .on_press_maybe(
                             app.uninst_busy_id
                                 .is_none()
-                                .then(|| Message::LaunchAppUninstall(item.app.clone()))
+                                .then(|| Message::LaunchAppUninstall(item.app.id.clone(), false))
                         ),
                     ]
-                    .spacing(10)
+                    .spacing(8)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
@@ -429,7 +527,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             container(
                 text(l.t(
                     "Không phát hiện tàn dư tệp hay Registry nào còn sót lại!",
-                    "No leftover files or Registry keys detected!"
+                    "No leftover files or Registry keys detected!",
                 ))
                 .size(13.0)
                 .color(t.ok_text),
@@ -482,14 +580,9 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     check_box,
                     column![
                         row![
-                            container(
-                                text(kind_str)
-                                    .size(9.5)
-                                    .font(MONO_MEDIUM)
-                                    .color(kind_fg)
-                            )
-                            .padding([1, 6])
-                            .style(theme::pill_badge_style(t, kind_bg)),
+                            container(text(kind_str).size(9.5).font(MONO_MEDIUM).color(kind_fg))
+                                .padding([1, 6])
+                                .style(theme::pill_badge_style(t, kind_bg)),
                             container(
                                 text(conf_label)
                                     .size(10.0)
@@ -527,6 +620,15 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     }
 
     let sel_cnt = app.leftover_selected.len();
+    let sel_bytes: u64 = report
+        .items
+        .iter()
+        .filter(|i| {
+            app.leftover_selected.contains(&i.id) && !matches!(i.kind, LeftoverKind::Registry)
+        })
+        .map(|i| i.size_bytes)
+        .sum();
+
     let modal = opaque(
         container(
             column![
@@ -610,18 +712,23 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                         .style(theme::ghost_pill_btn(t))
                         .on_press(Message::CloseLeftoverModal),
                     if sel_cnt > 0 {
-                        Element::from(
-                            button(
-                                text(format!(
-                                    "{} ({sel_cnt})",
-                                    l.t("Dọn tàn dư đã chọn", "Clean Selected Leftovers")
-                                ))
-                                .size(12.5)
-                                .font(INTER_SEMIBOLD),
+                        let clean_lbl = if sel_bytes > 0 {
+                            format!(
+                                "{} ({sel_cnt} · {})",
+                                l.t("Dọn tàn dư đã chọn", "Clean Selected Leftovers"),
+                                format_bytes(sel_bytes)
                             )
-                            .padding([8, 18])
-                            .style(theme::danger_cta_btn(t))
-                            .on_press(Message::ExecuteLeftoverClean),
+                        } else {
+                            format!(
+                                "{} ({sel_cnt})",
+                                l.t("Dọn tàn dư đã chọn", "Clean Selected Leftovers")
+                            )
+                        };
+                        Element::from(
+                            button(text(clean_lbl).size(12.5).font(INTER_SEMIBOLD))
+                                .padding([8, 18])
+                                .style(theme::danger_cta_btn(t))
+                                .on_press(Message::RequestCleanLeftovers),
                         )
                     } else {
                         space::horizontal().width(Length::Fixed(0.0)).into()

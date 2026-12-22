@@ -3,14 +3,24 @@ use crate::ops::win32_ops::{self, ExistingInstall, InstallStage};
 use crate::ui::canvas::{Canvas, FontKind, RenderAssets, UiRect};
 use crate::ui::theme::{
     self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, BG_CARD,
-    BG_CARD_HOVER, BG_HERO, BG_INPUT, BG_MIDNIGHT, BG_PANEL, BORDER_SOFT, BORDER_SUBTLE,
-    TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    BG_CARD_HOVER, BG_HERO, BG_INPUT, BG_MIDNIGHT, BG_PANEL, BORDER_SOFT, BORDER_SUBTLE, TEXT_DARK,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 pub const INSTALLER_W: u32 = 760;
 pub const INSTALLER_H: u32 = 486;
 const HERO_W: f32 = 278.0;
 const TOPBAR_H: f32 = 38.0;
+
+/// Compares `installed` vs `target` using SemVer (falling back to lexical comparison if invalid).
+pub fn compare_versions(installed: &str, target: &str) -> std::cmp::Ordering {
+    let a = semver::Version::parse(installed.trim().trim_start_matches('v'));
+    let b = semver::Version::parse(target.trim().trim_start_matches('v'));
+    match (a, b) {
+        (Ok(va), Ok(vb)) => va.cmp(&vb),
+        _ => installed.trim().cmp(target.trim()),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallerHit {
@@ -37,10 +47,7 @@ pub enum InstallerHit {
 pub enum InstallerScreen {
     Ready,
     RunningLock,
-    Installing {
-        stage: InstallStage,
-        progress: f32,
-    },
+    Installing { stage: InstallStage, progress: f32 },
     Done,
     Error(String),
 }
@@ -60,13 +67,13 @@ pub struct InstallerState {
 impl InstallerState {
     pub fn refresh_disk_and_uac(&mut self) {
         self.free_space_bytes = win32_ops::query_free_space(&self.opts.install_dir);
-        self.needs_uac =
-            win32_ops::dir_requires_elevation(self.opts.scope, &self.opts.install_dir);
+        self.needs_uac = win32_ops::dir_requires_elevation(self.opts.scope, &self.opts.install_dir);
     }
 
     pub fn required_bytes(&self) -> u64 {
         // MinClean.exe + Uninstall.exe (~1.2 MB) + small headroom
-        self.payload_uncompressed_bytes.saturating_add(2 * 1024 * 1024)
+        self.payload_uncompressed_bytes
+            .saturating_add(2 * 1024 * 1024)
     }
 
     pub fn has_enough_space(&self) -> bool {
@@ -178,7 +185,11 @@ pub fn render_installer(
         lang_rect.y + 5.5,
         10.0,
         FontKind::Mono,
-        if lang_hov { AURORA_CYAN } else { TEXT_SECONDARY },
+        if lang_hov {
+            AURORA_CYAN
+        } else {
+            TEXT_SECONDARY
+        },
     );
     hits.push((lang_rect, InstallerHit::LangToggle));
 
@@ -199,7 +210,11 @@ pub fn render_installer(
         min_rect.x + min_rect.w * 0.5,
         min_rect.y + min_rect.h * 0.5,
         5.0,
-        if min_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        if min_hov {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
     );
     hits.push((min_rect, InstallerHit::Minimize));
 
@@ -238,14 +253,7 @@ pub fn render_installer(
     let icon_box = 70.0;
     let icon_x = hero_cx - icon_box * 0.5;
     let icon_y = 66.0;
-    canvas.fill_rounded_rect(
-        icon_x,
-        icon_y,
-        icon_box,
-        icon_box,
-        18.0,
-        [15, 22, 38, 240],
-    );
+    canvas.fill_rounded_rect(icon_x, icon_y, icon_box, icon_box, 18.0, [15, 22, 38, 240]);
     canvas.stroke_rounded_rect(
         icon_x,
         icon_y,
@@ -300,7 +308,10 @@ pub fn render_installer(
 
     canvas.draw_text_centered(
         assets,
-        l.t("Phân tích ổ đĩa & Dọn rác Pro", "Disk Intelligence & Pro Cleaner"),
+        l.t(
+            "Phân tích ổ đĩa & Dọn rác Pro",
+            "Disk Intelligence & Pro Cleaner",
+        ),
         hero_cx,
         212.0,
         12.0,
@@ -312,19 +323,28 @@ pub fn render_installer(
     let features: [(&str, &str, [u8; 4], u8); 3] = [
         (
             l.t("Quét ổ đĩa NTFS 1 giây", "1-Second NTFS MFT Scan"),
-            l.t("Đọc trực tiếp $MFT · Biểu đồ GPU", "Direct $MFT · GPU Sunburst"),
+            l.t(
+                "Đọc trực tiếp $MFT · Biểu đồ GPU",
+                "Direct $MFT · GPU Sunburst",
+            ),
             AURORA_CYAN,
             0,
         ),
         (
             l.t("Dọn rác & Dev Hygiene", "Safe System & Dev Cleaner"),
-            l.t("Windows, GPU, node_modules, target", "Windows, GPU, build artifacts"),
+            l.t(
+                "Windows, GPU, node_modules, target",
+                "Windows, GPU, build artifacts",
+            ),
             AURORA_EMERALD,
             1,
         ),
         (
             l.t("Cập nhật chữ ký số Ed25519", "Ed25519 Signed Updates"),
-            l.t("Xác thực BLAKE3 · Chống hạ cấp", "BLAKE3 verified · Anti-downgrade"),
+            l.t(
+                "Xác thực BLAKE3 · Chống hạ cấp",
+                "BLAKE3 verified · Anti-downgrade",
+            ),
             AURORA_VIOLET,
             2,
         ),
@@ -444,17 +464,25 @@ fn render_ready_panel(
         );
         canvas.fill_circle(px + 13.0, y + banner_h * 0.5, 3.5, AURORA_EMERALD);
         let msg = match &ex.version {
-            Some(old_v) if old_v == &st.version => format!(
-                "{} v{old_v} — {}",
-                l.t("Đã cài đặt MinClean", "MinClean"),
-                l.t("Sửa chữa / Cài lại", "Repair / Reinstall")
-            ),
-            Some(old_v) => format!(
-                "{} v{old_v} → v{} ({})",
-                l.t("Phát hiện", "Detected"),
-                st.version,
-                l.t("Cập nhật", "Update")
-            ),
+            Some(old_v) => match compare_versions(old_v, &st.version) {
+                std::cmp::Ordering::Equal => format!(
+                    "{} v{old_v} — {}",
+                    l.t("Đã cài đặt MinClean", "MinClean"),
+                    l.t("Sửa chữa / Cài lại", "Repair / Reinstall")
+                ),
+                std::cmp::Ordering::Less => format!(
+                    "{} v{old_v} → v{} ({})",
+                    l.t("Phát hiện", "Detected"),
+                    st.version,
+                    l.t("Cập nhật", "Update")
+                ),
+                std::cmp::Ordering::Greater => format!(
+                    "{} v{old_v} → v{} ({})",
+                    l.t("Cảnh báo hạ cấp", "Downgrade warning"),
+                    st.version,
+                    l.t("Bản cũ hơn", "Older version")
+                ),
+            },
             None => l
                 .t(
                     "Đã phát hiện bản MinClean sẵn có — Sẵn sàng cập nhật",
@@ -732,12 +760,18 @@ fn render_ready_panel(
 
     let toggles: [(&str, bool, InstallerHit); 4] = [
         (
-            l.t("Tạo lối tắt trên màn hình Desktop", "Create Desktop shortcut"),
+            l.t(
+                "Tạo lối tắt trên màn hình Desktop",
+                "Create Desktop shortcut",
+            ),
             st.opts.desktop_shortcut,
             InstallerHit::ToggleDesktop,
         ),
         (
-            l.t("Tạo lối tắt trong Start Menu", "Create Start Menu shortcuts"),
+            l.t(
+                "Tạo lối tắt trong Start Menu",
+                "Create Start Menu shortcuts",
+            ),
             st.opts.start_menu_shortcut,
             InstallerHit::ToggleStartMenu,
         ),
@@ -750,7 +784,10 @@ fn render_ready_panel(
             InstallerHit::ToggleContextMenu,
         ),
         (
-            l.t("Khởi chạy MinClean sau khi cài đặt", "Launch MinClean after setup"),
+            l.t(
+                "Khởi chạy MinClean sau khi cài đặt",
+                "Launch MinClean after setup",
+            ),
             st.opts.launch_after,
             InstallerHit::ToggleLaunchAfter,
         ),
@@ -862,8 +899,11 @@ fn render_ready_panel(
     }
 
     let cta_label = match st.existing.as_ref().and_then(|e| e.version.as_deref()) {
-        Some(old_v) if old_v == st.version => l.t("Cài lại / Sửa chữa", "Repair / Reinstall"),
-        Some(_) => l.t("Cập nhật ngay", "Update Now"),
+        Some(old_v) => match compare_versions(old_v, &st.version) {
+            std::cmp::Ordering::Equal => l.t("Cài lại / Sửa chữa", "Repair / Reinstall"),
+            std::cmp::Ordering::Less => l.t("Cập nhật ngay", "Update Now"),
+            std::cmp::Ordering::Greater => l.t("Cài đặt bản cũ", "Install Older"),
+        },
         None if st.existing.is_some() => l.t("Cập nhật ngay", "Update Now"),
         None => l.t("Cài đặt ngay", "Install Now"),
     };
@@ -943,7 +983,10 @@ fn render_running_lock_panel(
     );
     canvas.draw_text(
         assets,
-        l.t("Cần đóng ứng dụng trước khi cập nhật tệp", "Close running app before updating files"),
+        l.t(
+            "Cần đóng ứng dụng trước khi cập nhật tệp",
+            "Close running app before updating files",
+        ),
         px + 62.0,
         card_y + 46.0,
         11.5,
@@ -978,7 +1021,15 @@ fn render_running_lock_panel(
         9.0,
         if back_hov { BG_CARD_HOVER } else { BG_CARD },
     );
-    canvas.stroke_rounded_rect(back_r.x, back_r.y, back_r.w, back_r.h, 9.0, 1.0, BORDER_SOFT);
+    canvas.stroke_rounded_rect(
+        back_r.x,
+        back_r.y,
+        back_r.w,
+        back_r.h,
+        9.0,
+        1.0,
+        BORDER_SOFT,
+    );
     canvas.draw_text_centered(
         assets,
         l.t("Quay lại", "Back"),
@@ -1121,20 +1172,19 @@ fn render_installing_panel(
         let r = stage_rank(step_stage);
         let cx = px + 24.0;
         let cy = ry + row_h * 0.5;
-        let (dot_col, txt_col) = if cur_rank > r {
+        let txt_col = if cur_rank > r {
             canvas.fill_circle(cx, cy, 9.0, theme::with_alpha(AURORA_EMERALD, 36));
             canvas.draw_icon_check(cx, cy, 9.0, AURORA_EMERALD);
-            (AURORA_EMERALD, TEXT_PRIMARY)
+            TEXT_PRIMARY
         } else if cur_rank == r {
             let pulse = (st.anim_time * 4.0).sin() * 0.5 + 0.5;
             canvas.fill_radial_glow(cx, cy, 14.0, AURORA_CYAN, (45.0 + pulse * 40.0) as u8);
             canvas.fill_circle(cx, cy, 5.0, AURORA_CYAN);
-            (AURORA_CYAN, TEXT_PRIMARY)
+            TEXT_PRIMARY
         } else {
             canvas.fill_circle(cx, cy, 4.0, [52, 62, 84, 255]);
-            (TEXT_MUTED, TEXT_MUTED)
+            TEXT_MUTED
         };
-        let _ = dot_col;
         canvas.draw_text_ellipsis(
             assets,
             label,
@@ -1226,7 +1276,15 @@ fn render_done_panel(
         if idx > 0 {
             canvas.fill_rect(px + 14.0, ry, pw - 28.0, 1.0, BORDER_SUBTLE);
         }
-        canvas.draw_text(assets, k, px + 16.0, ry + 13.0, 11.8, FontKind::Regular, TEXT_MUTED);
+        canvas.draw_text(
+            assets,
+            k,
+            px + 16.0,
+            ry + 13.0,
+            11.8,
+            FontKind::Regular,
+            TEXT_MUTED,
+        );
         canvas.draw_text_ellipsis(
             assets,
             &v,
@@ -1251,7 +1309,15 @@ fn render_done_panel(
         9.0,
         if close_hov { BG_CARD_HOVER } else { BG_CARD },
     );
-    canvas.stroke_rounded_rect(close_r.x, close_r.y, close_r.w, close_r.h, 9.0, 1.0, BORDER_SOFT);
+    canvas.stroke_rounded_rect(
+        close_r.x,
+        close_r.y,
+        close_r.w,
+        close_r.h,
+        9.0,
+        1.0,
+        BORDER_SOFT,
+    );
     canvas.draw_text_centered(
         assets,
         l.t("Đóng", "Close"),
@@ -1374,7 +1440,15 @@ fn render_error_panel(
         9.0,
         if close_hov { BG_CARD_HOVER } else { BG_CARD },
     );
-    canvas.stroke_rounded_rect(close_r.x, close_r.y, close_r.w, close_r.h, 9.0, 1.0, BORDER_SOFT);
+    canvas.stroke_rounded_rect(
+        close_r.x,
+        close_r.y,
+        close_r.w,
+        close_r.h,
+        9.0,
+        1.0,
+        BORDER_SOFT,
+    );
     canvas.draw_text_centered(
         assets,
         l.t("Đóng", "Close"),
@@ -1419,4 +1493,19 @@ fn render_error_panel(
         AURORA_CYAN,
     );
     hits.push((retry_r, InstallerHit::Retry));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn compare_versions_handles_upgrade_repair_and_downgrade() {
+        assert_eq!(compare_versions("0.4.0", "0.5.0"), Ordering::Less);
+        assert_eq!(compare_versions("v0.5.0", "0.5.0"), Ordering::Equal);
+        assert_eq!(compare_versions("0.6.0", "0.5.0"), Ordering::Greater);
+        assert_eq!(compare_versions("0.10.0", "0.5.0"), Ordering::Greater);
+        assert_eq!(compare_versions("0.9.9", "0.10.0"), Ordering::Less);
+    }
 }

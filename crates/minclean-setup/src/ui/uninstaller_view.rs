@@ -58,13 +58,7 @@ pub fn render_uninstaller(
 
     // Soft ambient top glow (Coral + Violet)
     let pulse = (st.anim_time * 1.4).sin() * 0.5 + 0.5;
-    canvas.fill_radial_glow(
-        110.0,
-        64.0,
-        170.0,
-        AURORA_CORAL,
-        (26.0 + pulse * 8.0) as u8,
-    );
+    canvas.fill_radial_glow(110.0, 64.0, 170.0, AURORA_CORAL, (26.0 + pulse * 8.0) as u8);
     canvas.fill_radial_glow(w - 130.0, 56.0, 160.0, AURORA_VIOLET, 24);
     canvas.fill_rounded_rect_gradient(
         12.0,
@@ -103,7 +97,15 @@ pub fn render_uninstaller(
         11.0,
         if lang_hov { BG_CARD_HOVER } else { BG_CARD },
     );
-    canvas.stroke_rounded_rect(lang_r.x, lang_r.y, lang_r.w, lang_r.h, 11.0, 1.0, BORDER_SOFT);
+    canvas.stroke_rounded_rect(
+        lang_r.x,
+        lang_r.y,
+        lang_r.w,
+        lang_r.h,
+        11.0,
+        1.0,
+        BORDER_SOFT,
+    );
     canvas.draw_text_centered(
         assets,
         l.t("VI · EN", "EN · VI"),
@@ -111,7 +113,11 @@ pub fn render_uninstaller(
         lang_r.y + 5.5,
         10.0,
         FontKind::Mono,
-        if lang_hov { AURORA_CYAN } else { TEXT_SECONDARY },
+        if lang_hov {
+            AURORA_CYAN
+        } else {
+            TEXT_SECONDARY
+        },
     );
     hits.push((lang_r, UninstallerHit::LangToggle));
 
@@ -125,7 +131,11 @@ pub fn render_uninstaller(
         min_r.x + min_r.w * 0.5,
         min_r.y + min_r.h * 0.5,
         5.0,
-        if min_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        if min_hov {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
     );
     hits.push((min_r, UninstallerHit::Minimize));
 

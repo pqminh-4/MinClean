@@ -37,13 +37,13 @@ fn probe_single_drive(ch: char, drive_type: u32, system_drive: &str) -> Option<D
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, GetDiskFreeSpaceExW, GetVolumeInformationW, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, GetDiskFreeSpaceExW, GetVolumeInformationW, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Ioctl::{
-        IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, StorageAdapterProperty,
-        StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
-        STORAGE_ADAPTER_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+        PropertyStandardQuery, StorageAdapterProperty, StorageDeviceSeekPenaltyProperty,
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_ADAPTER_DESCRIPTOR,
+        STORAGE_PROPERTY_QUERY,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
 

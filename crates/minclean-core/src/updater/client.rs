@@ -22,12 +22,62 @@ fn build_agent(timeout_secs: u64) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .build();
+    // Disable automatic redirects so EVERY redirect hop is explicitly validated against
+    // `ALLOWED_DOWNLOAD_HOSTS` before connecting!
     let cfg = ureq::Agent::config_builder()
         .tls_config(tls)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .user_agent(format!("MinClean-Updater/{}", env!("CARGO_PKG_VERSION")))
         .build();
     cfg.into()
+}
+
+fn resolve_redirect_url(base_url: &str, location: &str) -> String {
+    let loc = location.trim();
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return loc.to_string();
+    }
+    if let Some(scheme_end) = base_url.find("://") {
+        let after_scheme = &base_url[scheme_end + 3..];
+        let origin_len = after_scheme
+            .find('/')
+            .map(|p| scheme_end + 3 + p)
+            .unwrap_or(base_url.len());
+        let origin = &base_url[..origin_len];
+        if loc.starts_with('/') {
+            return format!("{origin}{loc}");
+        }
+        return format!("{origin}/{loc}");
+    }
+    loc.to_string()
+}
+
+fn get_validated(
+    agent: &ureq::Agent,
+    initial_url: &str,
+    allow_localhost_http: bool,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut current_url = initial_url.to_string();
+    for _hop in 0..=5 {
+        validate_download_url(&current_url, allow_localhost_http)?;
+        let resp = agent
+            .get(&current_url)
+            .call()
+            .map_err(|e| format!("HTTP request failed: {e}"))?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "Redirect response missing Location header".to_string())?;
+            current_url = resolve_redirect_url(&current_url, loc);
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("Too many HTTP redirects while fetching update".to_string())
 }
 
 /// Checks GitHub Releases (`pqminh-4/MinClean`) for a newer signed stable version.
@@ -58,9 +108,7 @@ pub fn check_for_updates_from(
 
     let agent = build_agent(15);
 
-    let mut m_resp = agent
-        .get(manifest_url)
-        .call()
+    let mut m_resp = get_validated(&agent, manifest_url, allow_localhost_http)
         .map_err(|e| format!("Failed fetching update manifest: {e}"))?;
     let mut raw_manifest = Vec::with_capacity(2048);
     m_resp
@@ -70,9 +118,7 @@ pub fn check_for_updates_from(
         .read_to_end(&mut raw_manifest)
         .map_err(|e| format!("Failed reading update manifest: {e}"))?;
 
-    let mut s_resp = agent
-        .get(sig_url)
-        .call()
+    let mut s_resp = get_validated(&agent, sig_url, allow_localhost_http)
         .map_err(|e| format!("Failed fetching update signature: {e}"))?;
     let mut sig_str = String::new();
     s_resp
@@ -105,8 +151,9 @@ pub fn check_for_updates_from(
         InstallKind::Portable { .. } => manifest.artifacts.windows_x64_portable,
     };
 
-    // 3. Validate artifact URL host/TLS before exposing UpdateInfo
+    // 3. Validate both artifact URL and release URL host/TLS before exposing UpdateInfo
     validate_download_url(&artifact.url, allow_localhost_http)?;
+    validate_download_url(&manifest.release_url, allow_localhost_http)?;
 
     Ok(Some(UpdateInfo {
         current_version: current_version.to_string(),
@@ -143,9 +190,7 @@ where
     let _ = fs::remove_file(&part_path);
 
     let agent = build_agent(300);
-    let mut resp = agent
-        .get(&artifact.url)
-        .call()
+    let mut resp = get_validated(&agent, &artifact.url, allow_localhost_http)
         .map_err(|e| format!("Failed downloading update package: {e}"))?;
 
     let header_len = resp
@@ -273,8 +318,8 @@ mod tests {
             },
         };
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
-        let sig_b64 = base64::engine::general_purpose::STANDARD
-            .encode(sk.sign(&manifest_bytes).to_bytes());
+        let sig_b64 =
+            base64::engine::general_purpose::STANDARD.encode(sk.sign(&manifest_bytes).to_bytes());
 
         let mut bad_payload = payload_bytes.clone();
         bad_payload[4096] ^= 0xFF;

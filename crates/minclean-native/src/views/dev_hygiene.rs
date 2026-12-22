@@ -1,12 +1,16 @@
-use crate::app::{DevSubTab, Message, MinCleanApp};
+use crate::app::{DevSubTab, Message, MinCleanApp, DEV_SEARCH_ID};
 use crate::i18n::{days_since, format_bytes, format_count};
 use crate::icons;
 use crate::theme::{
     self, bento_tile, cyan_text, DISPLAY_BOLD, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD,
     MONO_MEDIUM,
 };
-use iced::widget::{button, column, container, row, scrollable, space, text, Column};
+use crate::views::components::suggested_cli_for_readonly_cache;
+use iced::widget::{
+    button, column, container, row, scrollable, space, text, text_input, Column, Id,
+};
 use iced::{Alignment, Color, Element, Length, Padding};
+use std::collections::BTreeSet;
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
@@ -17,24 +21,22 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         Color::WHITE
     };
 
-    let filtered_artifacts: Vec<_> = app
-        .dev_artifacts
-        .iter()
-        .filter(|a| app.dev_stale_days == 0 || days_since(a.last_touched_ts) >= app.dev_stale_days)
-        .collect();
+    let filtered_artifacts = app.filtered_dev_artifacts();
+    let filtered_caches = app.filtered_dev_global_caches();
 
+    // P1 FIX: Count ONLY genuinely cleanable targets for GlobalCaches KPI so count & bytes always match!
+    let cleanable_caches_count = filtered_caches.iter().filter(|c| !c.read_only_info).count();
     let visible_total_bytes: u64 = match app.dev_subtab {
         DevSubTab::Projects => filtered_artifacts.iter().map(|a| a.size_bytes).sum(),
-        DevSubTab::GlobalCaches => app
-            .dev_global_caches
+        DevSubTab::GlobalCaches => filtered_caches
             .iter()
             .filter(|c| !c.read_only_info)
             .map(|c| c.size_bytes)
             .sum(),
     };
-    let visible_total_count = match app.dev_subtab {
+    let visible_cleanable_count = match app.dev_subtab {
         DevSubTab::Projects => filtered_artifacts.len(),
-        DevSubTab::GlobalCaches => app.dev_global_caches.len(),
+        DevSubTab::GlobalCaches => cleanable_caches_count,
     };
 
     let (selected_count, selected_bytes) = match app.dev_subtab {
@@ -52,7 +54,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         DevSubTab::GlobalCaches => {
             let mut c = 0usize;
             let mut b = 0u64;
-            for g in &app.dev_global_caches {
+            for g in &filtered_caches {
                 if !g.read_only_info && app.dev_selected.contains(&g.path) {
                     c += 1;
                     b = b.saturating_add(g.size_bytes);
@@ -61,46 +63,86 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             (c, b)
         }
     };
+    let all_selected = visible_cleanable_count > 0 && selected_count == visible_cleanable_count;
+
+    // Collect distinct ecosystems for filter pills
+    let ecosystems: Vec<String> = {
+        let mut set = BTreeSet::new();
+        match app.dev_subtab {
+            DevSubTab::Projects => {
+                for a in &app.dev_artifacts {
+                    set.insert(a.ecosystem.clone());
+                }
+            }
+            DevSubTab::GlobalCaches => {
+                for c in &app.dev_global_caches {
+                    set.insert(c.ecosystem.clone());
+                }
+            }
+        }
+        set.into_iter().collect()
+    };
 
     let mut action_row = row![].spacing(8).align_y(Alignment::Center);
-    if app.arena.is_some() {
+    if app.dev_subtab == DevSubTab::GlobalCaches {
         action_row = action_row.push(
             button(
                 row![
-                    icons::zap(13.5, t.accent_text),
-                    text(l.t("Quét tức thì từ MFT", "Instant Scan from MFT"))
-                        .size(11.5)
-                        .font(INTER_SEMIBOLD),
+                    icons::refresh(13.5, t.accent_text),
+                    text(if app.dev_global_scanning {
+                        l.t("Đang làm mới...", "Refreshing...")
+                    } else {
+                        l.t("Quét lại Global Caches", "Refresh Global Caches")
+                    })
+                    .size(11.5)
+                    .font(INTER_SEMIBOLD),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .padding([7, 13])
             .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
-            .on_press_maybe((!app.dev_scanning).then_some(Message::ScanDevProjects(true))),
+            .on_press_maybe((!app.dev_global_scanning).then_some(Message::RefreshGlobalDevCaches)),
+        );
+    } else {
+        if app.arena.is_some() {
+            action_row = action_row.push(
+                button(
+                    row![
+                        icons::zap(13.5, t.accent_text),
+                        text(l.t("Quét từ MFT", "MFT Scan"))
+                            .size(11.5)
+                            .font(INTER_SEMIBOLD),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                .on_press_maybe((!app.dev_scanning).then_some(Message::ScanDevProjects(true))),
+            );
+        }
+        action_row = action_row.push(
+            button(
+                row![
+                    icons::refresh(13.5, t.warn_text),
+                    text(if app.dev_scanning {
+                        l.t("Đang quét...", "Scanning...")
+                    } else {
+                        l.t("Quét dự án Dev", "Scan Dev Projects")
+                    })
+                    .size(11.5)
+                    .font(INTER_MEDIUM),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 12])
+            .style(theme::ghost_pill_btn(t))
+            .on_press_maybe((!app.dev_scanning).then_some(Message::ScanDevProjects(false))),
         );
     }
-    action_row = action_row.push(
-        button(
-            row![
-                icons::refresh(13.5, t.warn_text),
-                text(if app.dev_scanning {
-                    l.t("Đang quét...", "Scanning...")
-                } else {
-                    l.t("Quét dự án Dev", "Scan Dev Projects")
-                })
-                .size(11.5)
-                .font(INTER_MEDIUM),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .padding([7, 13])
-        .style(theme::ghost_pill_btn(t))
-        .on_press_maybe((!app.dev_scanning).then_some(Message::ScanDevProjects(false))),
-    );
 
-    // Top Spatial Bento Header + KPI Strip
     let hero_header = container(
         row![
             column![
@@ -126,7 +168,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .width(Length::Fill),
             action_row,
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(Alignment::Center),
     )
     .width(Length::FillPortion(14))
@@ -147,8 +189,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .color(t.warn_text),
             text(format!(
                 "{} {} · {} {}",
-                visible_total_count,
-                l.t("mục", "targets"),
+                visible_cleanable_count,
+                l.t("mục dọn được", "cleanable"),
                 selected_count,
                 l.t("đã chọn", "selected")
             ))
@@ -163,12 +205,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let top_bento_row = row![hero_header, kpi_tile].spacing(12);
 
     // Horizontally scrollable Workspaces Bento Card
-    let mut roots_row = row![
-        text(l.t("Thư mục mã nguồn:", "Workspaces:"))
-            .size(11.5)
-            .font(INTER_MEDIUM)
-            .color(t.text_secondary),
-    ]
+    let mut roots_row = row![text(l.t("Thư mục mã nguồn:", "Workspaces:"))
+        .size(11.5)
+        .font(INTER_MEDIUM)
+        .color(t.text_secondary),]
     .spacing(8)
     .align_y(Alignment::Center);
 
@@ -219,11 +259,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([9, 14])
+    .padding([8, 14])
     .style(theme::card_style(t));
 
-    // Sub-tab + Stale Filter Bento Bar
-    let mut subbar_row = row![
+    // P1 FIX: Split Subbar into 2 clean non-overflowing rows at 1040×660!
+    let mut subbar_top = row![
         button(
             text(format!(
                 "{} ({})",
@@ -233,7 +273,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(11.5)
             .font(INTER_SEMIBOLD)
         )
-        .padding([6, 13])
+        .padding([6, 12])
         .style(theme::drive_pill_btn(
             t,
             app.dev_subtab == DevSubTab::Projects
@@ -241,13 +281,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .on_press(Message::SetDevSubTab(DevSubTab::Projects)),
         button(
             text(format!(
-                "Global Package Caches ({})",
-                app.dev_global_caches.len()
+                "{} ({})",
+                l.t("Cache Gói Toàn cục", "Global Package Caches"),
+                filtered_caches.len()
             ))
             .size(11.5)
             .font(INTER_SEMIBOLD)
         )
-        .padding([6, 13])
+        .padding([6, 12])
         .style(theme::drive_pill_btn(
             t,
             app.dev_subtab == DevSubTab::GlobalCaches
@@ -275,32 +316,16 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .spacing(7)
     .align_y(Alignment::Center);
 
-    if app.dev_subtab == DevSubTab::Projects {
-        for (days, vi, en) in [
-            (0u64, "Tất cả", "All"),
-            (7, "> 7 ngày", "> 7d"),
-            (14, "> 14 ngày", "> 14d"),
-            (30, "> 30 ngày", "> 30d"),
-        ] {
-            subbar_row = subbar_row.push(
-                button(text(l.t(vi, en)).size(11.0).font(INTER_MEDIUM))
-                    .padding([5, 9])
-                    .style(theme::drive_pill_btn(t, app.dev_stale_days == days))
-                    .on_press(Message::SetDevStaleDays(days)),
-            );
-        }
-    }
-
-    let has_selectable = match app.dev_subtab {
-        DevSubTab::Projects => !filtered_artifacts.is_empty(),
-        DevSubTab::GlobalCaches => app.dev_global_caches.iter().any(|c| !c.read_only_info),
-    };
-    if has_selectable {
-        subbar_row = subbar_row.push(
+    if visible_cleanable_count > 0 {
+        subbar_top = subbar_top.push(
             button(
-                text(l.t("Chọn tất cả", "Select All"))
-                    .size(11.0)
-                    .font(INTER_MEDIUM),
+                text(if all_selected {
+                    l.t("Bỏ chọn tất cả", "Deselect All")
+                } else {
+                    l.t("Chọn tất cả", "Select All")
+                })
+                .size(11.0)
+                .font(INTER_MEDIUM),
             )
             .padding([5, 11])
             .style(theme::ghost_pill_btn(t))
@@ -308,12 +333,88 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         );
     }
 
-    let subbar = container(subbar_row)
+    // Row 2: Search input + Stale days (for Projects) + Ecosystem pills
+    let mut filter_pills = row![].spacing(5).align_y(Alignment::Center);
+    if app.dev_subtab == DevSubTab::Projects {
+        for (days, vi, en) in [
+            (0u64, "Mọi tuổi", "All Ages"),
+            (7, "> 7 ngày", "> 7d"),
+            (14, "> 14 ngày", "> 14d"),
+            (30, "> 30 ngày", "> 30d"),
+        ] {
+            filter_pills = filter_pills.push(
+                button(text(l.t(vi, en)).size(10.5).font(INTER_MEDIUM))
+                    .padding([4, 8])
+                    .style(theme::drive_pill_btn(t, app.dev_stale_days == days))
+                    .on_press(Message::SetDevStaleDays(days)),
+            );
+        }
+    }
+    if ecosystems.len() > 1 {
+        filter_pills = filter_pills.push(
+            button(text(l.t("Mọi hệ", "All Eco")).size(10.5).font(INTER_MEDIUM))
+                .padding([4, 8])
+                .style(theme::drive_pill_btn(t, app.dev_eco_filter.is_none()))
+                .on_press(Message::SetDevEcoFilter(None)),
+        );
+        for eco in ecosystems {
+            let active = app.dev_eco_filter.as_deref() == Some(eco.as_str());
+            filter_pills = filter_pills.push(
+                button(text(eco.clone()).size(10.5).font(INTER_MEDIUM))
+                    .padding([4, 8])
+                    .style(theme::drive_pill_btn(t, active))
+                    .on_press(Message::SetDevEcoFilter(if active {
+                        None
+                    } else {
+                        Some(eco)
+                    })),
+            );
+        }
+    }
+
+    let mut search_bar = row![text_input(
+        l.t(
+            "Lọc tên dự án, đường dẫn hoặc hệ sinh thái (Ctrl+F)...",
+            "Filter projects, paths or ecosystems (Ctrl+F)..."
+        ),
+        &app.dev_search,
+    )
+    .id(Id::new(DEV_SEARCH_ID))
+    .on_input(Message::SetDevSearch)
+    .padding([5, 11])
+    .size(11.5)
+    .style(theme::input_style(t))
+    .width(Length::Fixed(270.0)),]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if !app.dev_search.is_empty() {
+        search_bar = search_bar.push(
+            button(text("×").size(12.0).font(INTER_BOLD))
+                .padding([4, 8])
+                .style(theme::ghost_pill_btn(t))
+                .on_press(Message::SetDevSearch(String::new())),
+        );
+    }
+
+    let subbar_bottom = row![
+        search_bar,
+        scrollable(filter_pills)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(2).scroller_width(2),
+            ))
+            .width(Length::Fill)
+            .style(theme::scrollable_style(t)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let subbar = container(column![subbar_top, subbar_bottom].spacing(8))
         .width(Length::Fill)
         .padding([8, 12])
         .style(theme::card_style(t));
 
-    // Main Bento List Container
+    // Main List Body
     let list_body: Element<'_, Message> = match app.dev_subtab {
         DevSubTab::Projects => {
             if filtered_artifacts.is_empty() {
@@ -326,10 +427,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                     "Đang quét các thư mục build dự án...",
                                     "Scanning project build artifacts..."
                                 )
+                            } else if !app.dev_artifacts.is_empty() {
+                                l.t(
+                                    "Không có thư mục build nào khớp bộ lọc hiện tại.",
+                                    "No build artifacts match the current search/filter."
+                                )
                             } else {
                                 l.t(
-                                    "Chưa tìm thấy thư mục build thừa. Thêm thư mục mã nguồn hoặc dùng \"Quét tức thì từ MFT\".",
-                                    "No build artifacts found yet. Add workspace folders or click \"Instant Scan from MFT\"."
+                                    "Chưa tìm thấy thư mục build thừa. Thêm thư mục mã nguồn hoặc dùng \"Quét từ MFT\".",
+                                    "No build artifacts found yet. Add workspace folders or click \"MFT Scan\"."
                                 )
                             })
                             .size(13.0)
@@ -498,15 +604,22 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             }
         }
         DevSubTab::GlobalCaches => {
-            if app.dev_global_caches.is_empty() {
+            if filtered_caches.is_empty() {
                 container(
                     container(
                         column![
                             icons::check(38.0, t.ok),
-                            text(l.t(
-                                "Không phát hiện Global Package Cache nào đang chiếm dung lượng.",
-                                "No global package caches occupying space detected."
-                            ))
+                            text(if !app.dev_global_caches.is_empty() {
+                                l.t(
+                                    "Không có Global Cache nào khớp bộ lọc hiện tại.",
+                                    "No global caches match the current search/filter."
+                                )
+                            } else {
+                                l.t(
+                                    "Không phát hiện Global Package Cache nào đang chiếm dung lượng.",
+                                    "No global package caches occupying space detected."
+                                )
+                            })
                             .size(13.0)
                             .color(t.text_secondary),
                         ]
@@ -522,15 +635,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .center_y(Length::Fill)
                 .into()
             } else {
-                let max_sz = app
-                    .dev_global_caches
+                let max_sz = filtered_caches
                     .iter()
                     .map(|c| c.size_bytes)
                     .max()
                     .unwrap_or(1)
                     .max(1);
                 let mut col = Column::new().spacing(8);
-                for c in &app.dev_global_caches {
+                for c in filtered_caches {
                     let checked = !c.read_only_info && app.dev_selected.contains(&c.path);
                     let note = match l {
                         crate::i18n::Lang::Vi => &c.note_vi,
@@ -564,7 +676,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             container(space::horizontal())
                                 .width(Length::FillPortion(fill_p))
                                 .height(Length::Fixed(4.0))
-                                .style(theme::bento_progress_fill_style(t.accent_from, t.accent_to)),
+                                .style(theme::bento_progress_fill_style(
+                                    t.accent_from,
+                                    t.accent_to
+                                )),
                             space::horizontal().width(Length::FillPortion(empty_p)),
                         ]
                         .width(Length::Fill)
@@ -575,27 +690,42 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .height(Length::Fixed(4.0))
                     .style(theme::progress_track_style(t));
 
+                    let mut title_row = row![
+                        text(c.name.clone())
+                            .size(13.0)
+                            .font(INTER_SEMIBOLD)
+                            .color(t.text_primary),
+                        container(
+                            text(c.ecosystem.clone())
+                                .size(10.0)
+                                .font(INTER_MEDIUM)
+                                .color(cyan_text(t))
+                        )
+                        .padding([1, 7])
+                        .style(theme::pill_badge_style(t, t.accent_lobe3)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+
+                    if c.read_only_info {
+                        title_row = title_row.push(
+                            container(
+                                text(l.t("CHỈ XEM / CLI", "TELEMETRY ONLY"))
+                                    .size(9.0)
+                                    .font(MONO_MEDIUM)
+                                    .color(t.text_secondary),
+                            )
+                            .padding([1, 6])
+                            .style(theme::pill_badge_style(t, t.text_muted)),
+                        );
+                    }
+
                     let select_btn = button(
                         column![
                             row![
                                 check_el,
                                 column![
-                                    row![
-                                        text(c.name.clone())
-                                            .size(13.0)
-                                            .font(INTER_SEMIBOLD)
-                                            .color(t.text_primary),
-                                        container(
-                                            text(c.ecosystem.clone())
-                                                .size(10.0)
-                                                .font(INTER_MEDIUM)
-                                                .color(cyan_text(t))
-                                        )
-                                        .padding([1, 7])
-                                        .style(theme::pill_badge_style(t, t.accent_lobe3)),
-                                    ]
-                                    .spacing(8)
-                                    .align_y(Alignment::Center),
+                                    title_row,
                                     text(note.clone()).size(11.0).color(t.text_secondary),
                                     text(c.path.clone())
                                         .size(10.5)
@@ -608,7 +738,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                     text(format_bytes(c.size_bytes))
                                         .size(13.5)
                                         .font(MONO_MEDIUM)
-                                        .color(t.ok_text),
+                                        .color(if c.read_only_info {
+                                            t.text_secondary
+                                        } else {
+                                            t.ok_text
+                                        }),
                                     text(format!(
                                         "{} {}",
                                         format_count(c.file_count),
@@ -637,13 +771,33 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         (!c.read_only_info).then(|| Message::ToggleDevSelect(c.path.clone())),
                     );
 
+                    // P3: Copy CLI command button for read-only Docker / WSL2 / Conda telemetry
+                    let cli_btn: Element<'_, Message> = if c.read_only_info {
+                        if let Some(cmd) = suggested_cli_for_readonly_cache(&c.id, &c.name, &c.path)
+                        {
+                            button(
+                                text(l.t("Chép lệnh CLI", "Copy CLI"))
+                                    .size(10.5)
+                                    .font(MONO_MEDIUM),
+                            )
+                            .padding([6, 10])
+                            .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                            .on_press(Message::CopyCliCommand(cmd.to_string()))
+                            .into()
+                        } else {
+                            space::horizontal().width(Length::Fixed(0.0)).into()
+                        }
+                    } else {
+                        space::horizontal().width(Length::Fixed(0.0)).into()
+                    };
+
                     let open_btn = button(icons::external(14.0, t.text_secondary))
                         .padding(7)
                         .style(theme::icon_action_btn(t, false))
                         .on_press(Message::OpenInExplorer(c.path.clone()));
 
                     let card = container(
-                        row![select_btn, open_btn]
+                        row![select_btn, cli_btn, open_btn]
                             .spacing(6)
                             .padding(Padding {
                                 top: 0.0,
@@ -685,6 +839,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .color(t.text_primary),
                 space::horizontal(),
                 button(
+                    text(l.t("Xem trước Dry-Run", "Dry-Run Preview"))
+                        .size(11.5)
+                        .font(INTER_SEMIBOLD)
+                )
+                .padding([8, 14])
+                .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                .on_press(Message::PreviewCleanDev),
+                button(
                     row![
                         icons::sparkles(
                             14.5,
@@ -715,7 +877,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 })
                 .on_press(Message::RequestCleanDev),
             ]
-            .spacing(12)
+            .spacing(10)
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)

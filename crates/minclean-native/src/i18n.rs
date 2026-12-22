@@ -108,7 +108,11 @@ pub fn format_unix_local(unix_secs: i64) -> String {
 
 pub fn format_rfc3339_local(iso: &str) -> String {
     DateTime::parse_from_rfc3339(iso)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.chars().take(19).collect::<String>().replace('T', " "))
 }
 
@@ -118,6 +122,81 @@ pub fn format_install_date(raw: &str) -> String {
         format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8])
     } else {
         s.to_string()
+    }
+}
+
+/// Normalizes mixed Windows Uninstall registry date formats (`YYYYMMDD`, `YYYY-MM-DD`,
+/// `MM/DD/YYYY`, `DD/MM/YYYY`, `YYYY/MM/DD`) into a comparable `YYYYMMDD` key for sorting.
+pub fn normalize_install_date_sort_key(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) {
+        return s.to_string();
+    }
+    let sep = if s.contains('-') {
+        '-'
+    } else if s.contains('/') {
+        '/'
+    } else if s.contains('.') {
+        '.'
+    } else {
+        return String::new();
+    };
+    let parts: Vec<&str> = s.split(sep).map(str::trim).collect();
+    if parts.len() != 3
+        || !parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return String::new();
+    }
+    if parts[0].len() == 4 {
+        // YYYY-MM-DD or YYYY/MM/DD
+        let y: u32 = parts[0].parse().unwrap_or(0);
+        let m: u32 = parts[1].parse().unwrap_or(0);
+        let d: u32 = parts[2].parse().unwrap_or(0);
+        if (1980..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+            return format!("{y:04}{m:02}{d:02}");
+        }
+    } else if parts[2].len() == 4 {
+        // MM/DD/YYYY (Windows default) or DD/MM/YYYY (when first part > 12)
+        let a: u32 = parts[0].parse().unwrap_or(0);
+        let b: u32 = parts[1].parse().unwrap_or(0);
+        let y: u32 = parts[2].parse().unwrap_or(0);
+        let (m, d) = if a > 12 && b <= 12 { (b, a) } else { (a, b) };
+        if (1980..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+            return format!("{y:04}{m:02}{d:02}");
+        }
+    }
+    String::new()
+}
+
+pub fn localized_protected_rules(lang: Lang) -> Vec<&'static str> {
+    match lang {
+        Lang::Vi => vec![
+            "Gốc ổ đĩa (C:\\, D:\\, ...) & các thư mục cốt lõi Windows (System32, SysWOW64, WinSxS, Boot, Servicing)",
+            "C:\\Program Files, C:\\Program Files (x86), C:\\ProgramData, C:\\Users & thư mục gốc tài khoản",
+            "Kho mã nguồn Git (.git), khóa bảo mật SSH/GPG (.ssh, .gnupg, id_rsa, id_ed25519) & tệp bí mật (.env, .env.*)",
+            "Chặn xóa bất kỳ thư mục cha nào có chứa tệp bí mật, kho .git hoặc thư mục Ngoại lệ Tùy chỉnh bên trong",
+            "Bỏ qua toàn bộ liên kết tượng trưng (Symlink / NTFS Junction) khi duyệt để ngăn xóa nhầm ngoài vùng",
+        ],
+        Lang::En => vec![
+            "Drive roots (C:\\, D:\\, ...) & core Windows folders (System32, SysWOW64, WinSxS, Boot, Servicing)",
+            "C:\\Program Files, C:\\Program Files (x86), C:\\ProgramData, C:\\Users & user profile root",
+            "Git repositories (.git), SSH/GPG keys (.ssh, .gnupg, id_rsa, id_ed25519) & secret files (.env, .env.*)",
+            "Blocks deleting any parent folder containing protected secrets, .git repos, or Custom Protected Folders",
+            "Skips all Symbolic Links and NTFS Junctions during traversal to prevent cross-directory escapes",
+        ],
+    }
+}
+
+pub fn localized_audit_action(action: &str, lang: Lang) -> &'static str {
+    match action {
+        "recycle_bin" => lang.t("Thùng rác (Recycle Bin)", "Recycle Bin"),
+        "permanent_delete" => lang.t("Xóa vĩnh viễn", "Permanent Delete"),
+        "hardlink" => lang.t("Gộp NTFS Hardlink", "NTFS Hardlink Merge"),
+        "registry_and_files" => lang.t("Registry (.reg) & Tệp", "Registry (.reg) & Files"),
+        "dry_run" => lang.t("Mô phỏng (Dry-Run)", "Dry-Run Preview"),
+        _ => lang.t("Dọn dẹp hệ thống", "System Cleanup"),
     }
 }
 
@@ -134,6 +213,11 @@ mod tests {
         assert_eq!(format_duration(1250), "1.25s");
         assert_eq!(format_count(1_234_567), "1,234,567");
         assert_eq!(format_install_date("20260315"), "2026-03-15");
+        assert_eq!(normalize_install_date_sort_key("20260315"), "20260315");
+        assert_eq!(normalize_install_date_sort_key("03/15/2026"), "20260315");
+        assert_eq!(normalize_install_date_sort_key("15/03/2026"), "20260315");
+        assert_eq!(normalize_install_date_sort_key("2026-03-15"), "20260315");
+        assert_eq!(normalize_install_date_sort_key("invalid"), "");
         assert_eq!(Lang::Vi.toggle(), Lang::En);
         assert_eq!(Lang::Vi.t("Việt", "Eng"), "Việt");
         assert_eq!(Lang::En.t("Việt", "Eng"), "Eng");

@@ -3,8 +3,8 @@ use crate::ui::theme::{self, AURORA_CYAN, AURORA_EMERALD, BORDER_SOFT};
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 use tiny_skia::{
-    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder,
-    Pixmap, PixmapPaint, Point, RadialGradient, Rect as SkRect, SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Point, RadialGradient, Rect as SkRect, SpreadMode, Stroke, Transform,
 };
 
 const INTER_REGULAR_LZMA2: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/inter_regular.lzma2"));
@@ -77,7 +77,12 @@ impl RenderAssets {
         }
     }
 
-    fn rasterize_cached(&mut self, kind: FontKind, px_tenths: u32, ch: char) -> &(Metrics, Vec<u8>) {
+    fn rasterize_cached(
+        &mut self,
+        kind: FontKind,
+        px_tenths: u32,
+        ch: char,
+    ) -> &(Metrics, Vec<u8>) {
         let key = (kind, px_tenths, ch);
         if !self.glyph_cache.contains_key(&key) {
             let size = (px_tenths as f32) / 10.0;
@@ -207,7 +212,8 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap.fill_rect(r, &paint, Transform::identity(), None);
+            self.pixmap
+                .fill_rect(r, &paint, Transform::identity(), None);
         }
     }
 
@@ -218,8 +224,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -280,13 +291,25 @@ impl Canvas {
                     anti_alias: true,
                     ..Paint::default()
                 };
-                self.pixmap
-                    .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                self.pixmap.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
     }
 
-    pub fn fill_radial_glow(&mut self, cx: f32, cy: f32, radius: f32, color: [u8; 4], max_alpha: u8) {
+    pub fn fill_radial_glow(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: [u8; 4],
+        max_alpha: u8,
+    ) {
         let scx = self.s(cx);
         let scy = self.s(cy);
         let sr = self.s(radius).max(1.0);
@@ -296,7 +319,10 @@ impl Canvas {
             Point::from_xy(scx, scy),
             sr,
             vec![
-                GradientStop::new(0.0, Color::from_rgba8(color[0], color[1], color[2], max_alpha)),
+                GradientStop::new(
+                    0.0,
+                    Color::from_rgba8(color[0], color[1], color[2], max_alpha),
+                ),
                 GradientStop::new(
                     0.5,
                     Color::from_rgba8(color[0], color[1], color[2], max_alpha / 3),
@@ -312,7 +338,8 @@ impl Canvas {
                     anti_alias: true,
                     ..Paint::default()
                 };
-                self.pixmap.fill_rect(r, &paint, Transform::identity(), None);
+                self.pixmap
+                    .fill_rect(r, &paint, Transform::identity(), None);
             }
         }
     }
@@ -322,8 +349,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -357,7 +389,8 @@ impl Canvas {
                 ..PixmapPaint::default()
             };
             let xf = Transform::from_scale(scale_x, scale_y).post_translate(self.s(x), self.s(y));
-            self.pixmap.draw_pixmap(0, 0, icon.as_ref(), &paint, xf, None);
+            self.pixmap
+                .draw_pixmap(0, 0, icon.as_ref(), &paint, xf, None);
         }
     }
 
@@ -398,13 +431,18 @@ impl Canvas {
         let mut pb = PathBuilder::new();
         pb.move_to(self.s(cx), self.s(cy - h));
         pb.line_to(self.s(cx + w), self.s(cy - h * 0.55));
-        pb.line_to(self.s(cx + w * 0.85), self.s(cy + h * 0.25));
-        pb.quad_to(self.s(cx), self.s(cy + h), self.s(cx), self.s(cy + h));
+        pb.line_to(self.s(cx + w * 0.85), self.s(cy + h * 0.20));
         pb.quad_to(
+            self.s(cx + w * 0.55),
+            self.s(cy + h * 0.78),
+            self.s(cx),
+            self.s(cy + h),
+        );
+        pb.quad_to(
+            self.s(cx - w * 0.55),
+            self.s(cy + h * 0.78),
             self.s(cx - w * 0.85),
-            self.s(cy + h * 0.25),
-            self.s(cx - w * 0.85),
-            self.s(cy + h * 0.25),
+            self.s(cy + h * 0.20),
         );
         pb.line_to(self.s(cx - w), self.s(cy - h * 0.55));
         pb.close();
@@ -436,8 +474,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -453,8 +496,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -535,15 +583,7 @@ impl Canvas {
 
         let fill_w = (w * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { h } else { 0.0 });
         if fill_w > 0.5 {
-            self.fill_rounded_rect_gradient(
-                x,
-                y,
-                fill_w,
-                h,
-                r,
-                AURORA_EMERALD,
-                AURORA_CYAN,
-            );
+            self.fill_rounded_rect_gradient(x, y, fill_w, h, r, AURORA_EMERALD, AURORA_CYAN);
             // Animated subtle sheen traveling along the filled bar
             let sheen_x = x + ((phase % 1.0) * (fill_w + 48.0)) - 24.0;
             if sheen_x > x + 4.0 && sheen_x < x + fill_w - 4.0 {

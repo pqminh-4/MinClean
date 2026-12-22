@@ -1,5 +1,6 @@
 use super::safety::{
-    clean_directory_contents, measure_path, to_extended_path, CleanOutcome, DeleteMode,
+    assert_safe_to_delete, clean_directory_contents, measure_path, to_extended_path, CleanOutcome,
+    DeleteMode,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -198,8 +199,16 @@ fn build_system_rules() -> Vec<RuleSpec> {
         browser_paths.extend(collect_chromium_profile_caches(&ud));
     }
     for opera_dir in [
-        local.join("Opera Software").join("Opera Stable").join("Cache").join("Cache_Data"),
-        local.join("Opera Software").join("Opera GX Stable").join("Cache").join("Cache_Data"),
+        local
+            .join("Opera Software")
+            .join("Opera Stable")
+            .join("Cache")
+            .join("Cache_Data"),
+        local
+            .join("Opera Software")
+            .join("Opera GX Stable")
+            .join("Cache")
+            .join("Cache_Data"),
     ] {
         if opera_dir.exists() {
             browser_paths.push(opera_dir);
@@ -468,8 +477,9 @@ fn build_system_rules() -> Vec<RuleSpec> {
 
     for rule in &mut rules {
         if !rule.is_recycle_bin {
-            rule.paths
-                .retain(|p| !p.as_os_str().is_empty() && fs::symlink_metadata(to_extended_path(p)).is_ok());
+            rule.paths.retain(|p| {
+                !p.as_os_str().is_empty() && fs::symlink_metadata(to_extended_path(p)).is_ok()
+            });
         }
     }
     rules
@@ -486,7 +496,14 @@ fn measure_filtered_dir(
             .unwrap_or(SystemTime::UNIX_EPOCH)
     });
     let pref_lower = prefix.map(|s| s.to_ascii_lowercase());
-    let rd = match fs::read_dir(to_extended_path(dir)) {
+    let ext = to_extended_path(dir);
+    let Ok(meta) = fs::symlink_metadata(&ext) else {
+        return (0, 0, false);
+    };
+    if meta.file_type().is_symlink() {
+        return (0, 0, false);
+    }
+    let rd = match fs::read_dir(&ext) {
         Ok(r) => r,
         Err(e) => {
             let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
@@ -511,7 +528,11 @@ fn measure_filtered_dir(
                 }
             }
         }
-        let (f, b) = measure_path(&entry.path());
+        let p = entry.path();
+        if assert_safe_to_delete(&p).is_err() {
+            continue;
+        }
+        let (f, b) = measure_path(&p);
         files += f;
         bytes += b;
     }
@@ -569,13 +590,17 @@ pub fn scan_system_cleaner_targets() -> Vec<CleanerTargetDto> {
 }
 
 pub fn clean_system_targets(target_ids: &[String], mode: DeleteMode) -> CleanOutcome {
-    let rules = build_system_rules();
+    let mut rules: Vec<RuleSpec> = build_system_rules()
+        .into_iter()
+        .filter(|rule| target_ids.iter().any(|id| id == rule.id))
+        .collect();
+    // Always empty existing Recycle Bin FIRST so items moved to Recycle Bin by other rules
+    // during this same cleanup run remain recoverable and are never double-counted!
+    rules.sort_by_key(|r| !r.is_recycle_bin);
+
     let mut total = CleanOutcome::default();
 
     for rule in rules {
-        if !target_ids.iter().any(|id| id == rule.id) {
-            continue;
-        }
         if rule.is_recycle_bin {
             let sub = empty_recycle_bin(mode);
             total.items_removed += sub.items_removed;

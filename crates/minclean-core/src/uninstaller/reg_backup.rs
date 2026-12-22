@@ -24,14 +24,46 @@ pub struct RegBackupInfo {
 /// Hardcoded Registry Safety Blocklist — refuses to ever touch root OS, security/SAM/SYSTEM hives,
 /// or top-level Uninstall keys.
 pub fn assert_safe_registry_key(key_path: &str) -> Result<(), String> {
-    let norm = key_path
+    let raw_norm = key_path
         .trim()
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase();
 
-    if norm.is_empty() {
+    if raw_norm.is_empty() {
         return Err("Refusing to touch empty Registry key path".to_string());
+    }
+
+    // Canonicalize full root hive names so `HKEY_LOCAL_MACHINE\SYSTEM\...` cannot bypass blocklist!
+    let norm = if let Some(rest) = raw_norm.strip_prefix("hkey_local_machine\\") {
+        format!("hklm\\{rest}")
+    } else if raw_norm == "hkey_local_machine" {
+        "hklm".to_string()
+    } else if let Some(rest) = raw_norm.strip_prefix("hkey_current_user\\") {
+        format!("hkcu\\{rest}")
+    } else if raw_norm == "hkey_current_user" {
+        "hkcu".to_string()
+    } else if let Some(rest) = raw_norm.strip_prefix("hkey_classes_root\\") {
+        format!("hkcr\\{rest}")
+    } else if raw_norm == "hkey_classes_root" {
+        "hkcr".to_string()
+    } else if let Some(rest) = raw_norm.strip_prefix("hkey_users\\") {
+        format!("hku\\{rest}")
+    } else if raw_norm == "hkey_users" {
+        "hku".to_string()
+    } else if let Some(rest) = raw_norm.strip_prefix("hkey_current_config\\") {
+        format!("hkcc\\{rest}")
+    } else if raw_norm == "hkey_current_config" {
+        "hkcc".to_string()
+    } else {
+        raw_norm
+    };
+
+    // Strict allowlist: MinClean may ONLY ever touch keys under HKLM\ or HKCU\
+    if !norm.starts_with("hklm\\") && !norm.starts_with("hkcu\\") {
+        return Err(format!(
+            "Unsupported or protected Registry hive blocked by Safety Kernel: {key_path}"
+        ));
     }
 
     // Forbidden entire branches (prefix match)
@@ -44,9 +76,16 @@ pub fn assert_safe_registry_key(key_path: &str) -> Result<(), String> {
         "hklm\\software\\classes",
         "hkcu\\software\\classes",
         "hklm\\software\\policies",
+        "hkcu\\software\\policies",
         "hklm\\software\\microsoft\\windows nt",
         "hklm\\software\\microsoft\\cryptography",
         "hklm\\software\\microsoft\\windows defender",
+        "hklm\\software\\microsoft\\windows\\currentversion\\run",
+        "hklm\\software\\microsoft\\windows\\currentversion\\runonce",
+        "hkcu\\software\\microsoft\\windows\\currentversion\\run",
+        "hkcu\\software\\microsoft\\windows\\currentversion\\runonce",
+        "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders",
+        "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\user shell folders",
     ];
     for prefix in forbidden_prefixes {
         if norm == prefix || norm.starts_with(&format!("{prefix}\\")) {
@@ -138,16 +177,34 @@ pub fn delete_registry_key_with_backup(key_path: &str, app_tag: &str) -> Result<
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let status = cmd
-        .status()
-        .map_err(|e| format!("Failed to invoke reg.exe delete: {e}"))?;
+    let status = cmd.status().map_err(|e| {
+        let _ = fs::remove_file(&backup);
+        format!("Failed to invoke reg.exe delete: {e}")
+    })?;
 
     if !status.success() {
+        let _ = fs::remove_file(&backup);
         return Err(format!(
             "Could not delete registry key (Administrator rights may be required): {key_path}"
         ));
     }
     Ok(backup)
+}
+
+/// Safely deletes an old `.reg` backup file strictly inside `%LOCALAPPDATA%\MinClean\backups\`.
+pub fn delete_reg_backup(backup_path: &str) -> Result<(), String> {
+    let target = PathBuf::from(backup_path);
+    if !backup_path.to_ascii_lowercase().ends_with(".reg") {
+        return Err("Only .reg backup files can be deleted".to_string());
+    }
+    let dir = audit::backup_dir();
+    let canon_dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let canon_target =
+        fs::canonicalize(&target).map_err(|_| "Backup .reg file does not exist".to_string())?;
+    if !canon_target.starts_with(&canon_dir) {
+        return Err("Refusing to delete file outside MinClean backups directory".to_string());
+    }
+    fs::remove_file(&canon_target).map_err(|e| format!("Failed deleting backup file: {e}"))
 }
 
 pub fn list_reg_backups() -> Vec<RegBackupInfo> {
@@ -236,9 +293,29 @@ mod tests {
     #[test]
     fn safety_blocks_critical_registry_subtrees() {
         assert!(assert_safe_registry_key("HKLM\\SYSTEM\\CurrentControlSet\\Services").is_err());
+        assert!(assert_safe_registry_key(
+            "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services"
+        )
+        .is_err());
         assert!(assert_safe_registry_key("HKLM\\SAM\\Domains").is_err());
         assert!(assert_safe_registry_key("HKLM\\SECURITY\\Policy").is_err());
         assert!(assert_safe_registry_key("HKLM\\SOFTWARE\\Classes\\.exe").is_err());
+        assert!(assert_safe_registry_key("HKCR\\exefile").is_err());
+        assert!(assert_safe_registry_key("HKEY_CLASSES_ROOT\\.txt").is_err());
+        assert!(assert_safe_registry_key(
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+        )
+        .is_err());
+        assert!(assert_safe_registry_key(
+            "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
+        )
+        .is_err());
+        assert!(assert_safe_registry_key(
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders"
+        )
+        .is_err());
+        assert!(delete_reg_backup("C:\\Windows\\notepad.exe").is_err());
+        assert!(delete_reg_backup("C:\\Windows\\System32\\fake.reg").is_err());
         assert!(assert_safe_registry_key("HKCU\\Software").is_err());
         assert!(assert_safe_registry_key("HKCU\\Software\\AcmeCorp\\Widget").is_ok());
     }

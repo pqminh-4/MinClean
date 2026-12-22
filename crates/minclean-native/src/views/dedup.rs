@@ -1,12 +1,15 @@
-use crate::app::{KeepPolicy, Message, MinCleanApp};
+use crate::app::{KeepPolicy, Message, MinCleanApp, DEDUP_SEARCH_ID};
 use crate::i18n::{format_bytes, format_count, format_duration, format_unix_local};
 use crate::icons;
 use crate::theme::{
     self, bento_tile, cyan_text, violet_graphic, violet_text, DISPLAY_BOLD, INTER_BOLD,
     INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
 };
+use crate::views::components::loading_spinner;
 use iced::border;
-use iced::widget::{button, column, container, row, scrollable, space, text, Column};
+use iced::widget::{
+    button, column, container, row, scrollable, space, text, text_input, Column, Id,
+};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use minstudio_ui::StudioTheme;
 
@@ -58,7 +61,6 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .into()
     };
 
-    // Top Spatial Bento Hero Header Card
     let header_card = container(
         row![
             column![
@@ -92,13 +94,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .padding(16)
     .style(theme::bento_hero_style(t));
 
-    // Scrollable Target Folders Bento Card
-    let mut roots_row = row![
-        text(l.t("Thư mục quét:", "Target Folders:"))
-            .size(11.5)
-            .font(INTER_MEDIUM)
-            .color(t.text_secondary),
-    ]
+    // Scrollable Target Folders Bar
+    let mut roots_row = row![text(l.t("Thư mục quét:", "Target Folders:"))
+        .size(11.5)
+        .font(INTER_MEDIUM)
+        .color(t.text_secondary),]
     .spacing(8)
     .align_y(Alignment::Center);
 
@@ -149,7 +149,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([9, 14])
+    .padding([8, 14])
     .style(theme::card_style(t));
 
     let mut page = column![header_card, roots_bar]
@@ -192,262 +192,346 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
         if !res.groups.is_empty() {
             let (sel_paths, sel_bytes, hl_pairs, hl_bytes) = app.compute_dedup_selection();
+            let filtered_groups = app.filtered_dedup_groups();
 
-            let policy_bar = container(
-                row![
-                    button(
-                        text(l.t("Giữ mới nhất", "Keep Newest"))
-                            .size(11.0)
-                            .font(INTER_MEDIUM)
-                    )
-                    .padding([5, 10])
-                    .style(theme::drive_pill_btn(
-                        t,
-                        app.dedup_policy == KeepPolicy::Newest
-                    ))
-                    .on_press(Message::SetDedupPolicy(KeepPolicy::Newest)),
-                    button(
-                        text(l.t("Giữ cũ nhất", "Keep Oldest"))
-                            .size(11.0)
-                            .font(INTER_MEDIUM)
-                    )
-                    .padding([5, 10])
-                    .style(theme::drive_pill_btn(
-                        t,
-                        app.dedup_policy == KeepPolicy::Oldest
-                    ))
-                    .on_press(Message::SetDedupPolicy(KeepPolicy::Oldest)),
-                    button(
-                        text(l.t("Đường dẫn ngắn nhất", "Shortest Path"))
-                            .size(11.0)
-                            .font(INTER_MEDIUM)
-                    )
-                    .padding([5, 10])
-                    .style(theme::drive_pill_btn(
-                        t,
-                        app.dedup_policy == KeepPolicy::Shortest
-                    ))
-                    .on_press(Message::SetDedupPolicy(KeepPolicy::Shortest)),
-                    button(
-                        text(if app.dedup_permanent {
-                            l.t("Xóa: Vĩnh viễn", "Delete: Permanent")
-                        } else {
-                            l.t("Xóa: Recycle Bin", "Delete: Recycle Bin")
-                        })
-                        .size(11.0)
-                        .font(INTER_MEDIUM)
-                        .color(if app.dedup_permanent {
-                            t.danger_text
-                        } else {
-                            t.ok_text
-                        }),
-                    )
-                    .padding([5, 10])
-                    .style(theme::ghost_pill_btn(t))
-                    .on_press(Message::ToggleDedupPermanent),
-                    space::horizontal(),
-                    if !hl_pairs.is_empty() {
-                        Element::from(
-                            button(
-                                row![
-                                    icons::link(13.5, t.accent_text),
-                                    text(format!(
-                                        "{} ({} · {})",
-                                        l.t("Gộp Hardlink", "Hardlink Merge"),
-                                        hl_pairs.len(),
-                                        format_bytes(hl_bytes)
-                                    ))
-                                    .size(11.0)
-                                    .font(INTER_SEMIBOLD),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([6, 12])
-                            .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
-                            .on_press(Message::RequestDedupHardlink),
-                        )
-                    } else {
-                        space::horizontal().width(Length::Fixed(0.0)).into()
-                    },
-                    if !sel_paths.is_empty() {
-                        Element::from(
-                            button(
-                                row![
-                                    icons::uninstall(13.5, Color::WHITE),
-                                    text(format!(
-                                        "{} ({})",
-                                        l.t("Xóa bản thừa", "Remove Duplicates"),
-                                        format_bytes(sel_bytes)
-                                    ))
-                                    .size(11.0)
-                                    .font(INTER_SEMIBOLD),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([6, 13])
-                            .style(theme::danger_cta_btn(t))
-                            .on_press(Message::RequestDedupTrash),
-                        )
-                    } else {
-                        space::horizontal().width(Length::Fixed(0.0)).into()
-                    },
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
+            // P1 FIX: Split policy & action rows so buttons NEVER overflow horizontally at 1040×660!
+            let mut search_box = row![text_input(
+                l.t(
+                    "Lọc tệp / đường dẫn / hash (Ctrl+F)...",
+                    "Filter file, path or hash (Ctrl+F)..."
+                ),
+                &app.dedup_search,
             )
-            .width(Length::Fill)
-            .padding([9, 13])
-            .style(theme::bento_safety_card_style(t));
-
-            page = page.push(policy_bar);
-
-            let total_groups = res.groups.len();
-            let shown_groups = total_groups.min(app.dedup_limit);
-
-            let mut groups_col = Column::new().spacing(10);
-            for g in res.groups.iter().take(app.dedup_limit) {
-                let g_header = row![
-                    container(
-                        text(format!("BLAKE3: {}…", &g.hash[..14.min(g.hash.len())]))
-                            .size(10.0)
-                            .font(MONO_MEDIUM)
-                            .color(v_txt)
-                    )
-                    .padding([2, 8])
-                    .style(theme::pill_badge_style(t, v_gfx)),
-                    text(g.files.first().map(|f| f.name.as_str()).unwrap_or(""))
-                        .size(13.0)
-                        .font(INTER_SEMIBOLD)
-                        .color(t.text_primary),
-                    text(format!("({}× {})", g.files.len(), format_bytes(g.file_size)))
-                        .size(11.0)
-                        .font(MONO_MEDIUM)
-                        .color(t.text_muted),
-                    space::horizontal(),
-                    text(format!("-{}", format_bytes(g.wasted_bytes)))
-                        .size(12.5)
-                        .font(MONO_MEDIUM)
-                        .color(t.warn_text),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center);
-
-                let mut files_col = Column::new().spacing(5);
-                for f in &g.files {
-                    let remove = app.dedup_remove_set.contains(&f.path);
-                    let badge_bg = if remove { t.danger } else { t.ok };
-                    let badge_fg = if remove { t.danger_text } else { t.ok_text };
-
-                    let toggle_btn = button(
-                        row![
-                            container(
-                                text(if remove {
-                                    l.t("XÓA / GỘP", "REMOVE")
-                                } else {
-                                    l.t("GIỮ LẠI", "KEEP")
-                                })
-                                .size(9.5)
-                                .font(MONO_MEDIUM)
-                                .color(badge_fg)
-                            )
-                            .padding([2, 7])
-                            .style(theme::pill_badge_style(t, badge_bg)),
-                            text(f.path.clone())
-                                .size(11.5)
-                                .font(MONO_MEDIUM)
-                                .color(if remove {
-                                    t.text_secondary
-                                } else {
-                                    t.text_primary
-                                })
-                                .width(Length::Fill),
-                            text(format_unix_local(f.modified_ts))
-                                .size(10.5)
-                                .font(MONO_MEDIUM)
-                                .color(t.text_muted),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([7, 10])
-                    .style(move |_, _| button::Style {
-                        background: None,
-                        text_color: t.text_primary,
-                        ..Default::default()
-                    })
-                    .on_press(Message::ToggleDedupRemove(g.hash.clone(), f.path.clone()));
-
-                    let open_btn = button(icons::external(13.0, t.text_muted))
-                        .padding(5)
-                        .style(theme::icon_action_btn(t, false))
-                        .on_press(Message::OpenInExplorer(f.path.clone()));
-
-                    let row_alpha = if t.is_dark { 0.08 } else { 0.09 };
-                    let file_row = container(
-                        row![toggle_btn, open_btn]
-                            .spacing(4)
-                            .padding(Padding {
-                                top: 0.0,
-                                right: 6.0,
-                                bottom: 0.0,
-                                left: 0.0,
-                            })
-                            .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(theme::with_alpha(badge_bg, row_alpha))),
-                        border: Border {
-                            color: theme::with_alpha(badge_bg, 0.24),
-                            width: 1.0,
-                            radius: border::Radius::from(11.0),
-                        },
-                        ..Default::default()
-                    });
-
-                    files_col = files_col.push(file_row);
-                }
-
-                let group_card = container(column![g_header, files_col].spacing(10))
-                    .width(Length::Fill)
-                    .padding(14)
-                    .style(theme::card_style(t));
-                groups_col = groups_col.push(group_card);
-            }
-
-            if total_groups > shown_groups {
-                let rem = total_groups - shown_groups;
-                groups_col = groups_col.push(
-                    container(
-                        button(
-                            text(format!(
-                                "{} (+{} / {} {})",
-                                l.t("Tải thêm nhóm trùng lặp", "Load More Duplicate Groups"),
-                                rem.min(120),
-                                format_count(rem as u64),
-                                l.t("nhóm còn lại", "remaining")
-                            ))
-                            .size(12.0)
-                            .font(INTER_MEDIUM),
-                        )
-                        .padding([8, 18])
+            .id(Id::new(DEDUP_SEARCH_ID))
+            .on_input(Message::SetDedupSearch)
+            .padding([5, 11])
+            .size(11.5)
+            .style(theme::input_style(t))
+            .width(Length::Fill),]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            if !app.dedup_search.is_empty() {
+                search_box = search_box.push(
+                    button(text("×").size(12.0).font(INTER_BOLD))
+                        .padding([4, 8])
                         .style(theme::ghost_pill_btn(t))
-                        .on_press(Message::LoadMoreDedup),
-                    )
-                    .width(Length::Fill)
-                    .padding([8, 0])
-                    .center_x(Length::Fill),
+                        .on_press(Message::SetDedupSearch(String::new())),
                 );
             }
 
-            page = page.push(
-                scrollable(groups_col.padding([0, 4]))
+            let policy_row = row![
+                search_box,
+                button(
+                    text(l.t("Giữ mới nhất", "Keep Newest"))
+                        .size(11.0)
+                        .font(INTER_MEDIUM)
+                )
+                .padding([5, 10])
+                .style(theme::drive_pill_btn(
+                    t,
+                    app.dedup_policy == KeepPolicy::Newest
+                ))
+                .on_press(Message::SetDedupPolicy(KeepPolicy::Newest)),
+                button(
+                    text(l.t("Giữ cũ nhất", "Keep Oldest"))
+                        .size(11.0)
+                        .font(INTER_MEDIUM)
+                )
+                .padding([5, 10])
+                .style(theme::drive_pill_btn(
+                    t,
+                    app.dedup_policy == KeepPolicy::Oldest
+                ))
+                .on_press(Message::SetDedupPolicy(KeepPolicy::Oldest)),
+                button(
+                    text(l.t("Ngắn nhất", "Shortest"))
+                        .size(11.0)
+                        .font(INTER_MEDIUM)
+                )
+                .padding([5, 10])
+                .style(theme::drive_pill_btn(
+                    t,
+                    app.dedup_policy == KeepPolicy::Shortest
+                ))
+                .on_press(Message::SetDedupPolicy(KeepPolicy::Shortest)),
+                button(
+                    text(if app.dedup_permanent {
+                        l.t("Xóa: Vĩnh viễn", "Delete: Permanent")
+                    } else {
+                        l.t("Xóa: Recycle Bin", "Delete: Recycle Bin")
+                    })
+                    .size(11.0)
+                    .font(INTER_MEDIUM)
+                    .color(if app.dedup_permanent {
+                        t.danger_text
+                    } else {
+                        t.ok_text
+                    }),
+                )
+                .padding([5, 10])
+                .style(theme::ghost_pill_btn(t))
+                .on_press(Message::ToggleDedupPermanent),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            let action_row = row![
+                text(format!(
+                    "{} {} · {} {} ({})",
+                    filtered_groups.len(),
+                    l.t("nhóm hiển thị", "groups shown"),
+                    sel_paths.len(),
+                    l.t("tệp sẽ xử lý", "selected"),
+                    format_bytes(sel_bytes)
+                ))
+                .size(11.0)
+                .font(MONO_MEDIUM)
+                .color(t.text_secondary),
+                space::horizontal(),
+                if !sel_paths.is_empty() {
+                    Element::from(
+                        button(
+                            text(l.t("Xem trước Dry-Run", "Dry-Run Preview"))
+                                .size(11.0)
+                                .font(INTER_SEMIBOLD),
+                        )
+                        .padding([6, 11])
+                        .style(theme::ghost_pill_btn(t))
+                        .on_press(Message::PreviewDedupTrash),
+                    )
+                } else {
+                    space::horizontal().width(Length::Fixed(0.0)).into()
+                },
+                if !hl_pairs.is_empty() {
+                    Element::from(
+                        button(
+                            row![
+                                icons::link(13.5, t.accent_text),
+                                text(format!(
+                                    "{} ({} · {})",
+                                    l.t("Gộp Hardlink", "Hardlink Merge"),
+                                    hl_pairs.len(),
+                                    format_bytes(hl_bytes)
+                                ))
+                                .size(11.0)
+                                .font(INTER_SEMIBOLD),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 12])
+                        .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                        .on_press(Message::RequestDedupHardlink),
+                    )
+                } else {
+                    space::horizontal().width(Length::Fixed(0.0)).into()
+                },
+                if !sel_paths.is_empty() {
+                    Element::from(
+                        button(
+                            row![
+                                icons::uninstall(13.5, Color::WHITE),
+                                text(format!(
+                                    "{} ({})",
+                                    l.t("Xóa bản thừa", "Remove Duplicates"),
+                                    format_bytes(sel_bytes)
+                                ))
+                                .size(11.0)
+                                .font(INTER_SEMIBOLD),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 13])
+                        .style(theme::danger_cta_btn(t))
+                        .on_press(Message::RequestDedupTrash),
+                    )
+                } else {
+                    space::horizontal().width(Length::Fixed(0.0)).into()
+                },
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let policy_bar = container(column![policy_row, action_row].spacing(8))
+                .width(Length::Fill)
+                .padding([9, 13])
+                .style(theme::bento_safety_card_style(t));
+
+            page = page.push(policy_bar);
+
+            let total_groups = filtered_groups.len();
+            let shown_groups = total_groups.min(app.dedup_limit);
+
+            if total_groups == 0 {
+                page = page.push(
+                    container(
+                        container(
+                            text(l.t(
+                                "Không có nhóm trùng lặp nào khớp từ khóa tìm kiếm.",
+                                "No duplicate groups match your filter.",
+                            ))
+                            .size(13.0)
+                            .color(t.text_secondary),
+                        )
+                        .padding(24)
+                        .style(theme::card_style(t)),
+                    )
+                    .width(Length::Fill)
                     .height(Length::Fill)
-                    .style(theme::scrollable_style(t)),
-            );
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                );
+            } else {
+                let mut groups_col = Column::new().spacing(10);
+                for g in filtered_groups.into_iter().take(app.dedup_limit) {
+                    let g_header = row![
+                        container(
+                            text(format!("BLAKE3: {}…", &g.hash[..14.min(g.hash.len())]))
+                                .size(10.0)
+                                .font(MONO_MEDIUM)
+                                .color(v_txt)
+                        )
+                        .padding([2, 8])
+                        .style(theme::pill_badge_style(t, v_gfx)),
+                        text(g.files.first().map(|f| f.name.as_str()).unwrap_or(""))
+                            .size(13.0)
+                            .font(INTER_SEMIBOLD)
+                            .color(t.text_primary),
+                        text(format!(
+                            "({}× {})",
+                            g.files.len(),
+                            format_bytes(g.file_size)
+                        ))
+                        .size(11.0)
+                        .font(MONO_MEDIUM)
+                        .color(t.text_muted),
+                        space::horizontal(),
+                        text(format!("-{}", format_bytes(g.wasted_bytes)))
+                            .size(12.5)
+                            .font(MONO_MEDIUM)
+                            .color(t.warn_text),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
+
+                    let mut files_col = Column::new().spacing(5);
+                    for f in &g.files {
+                        let remove = app.dedup_remove_set.contains(&f.path);
+                        let badge_bg = if remove { t.danger } else { t.ok };
+                        let badge_fg = if remove { t.danger_text } else { t.ok_text };
+
+                        let toggle_btn = button(
+                            row![
+                                container(
+                                    text(if remove {
+                                        l.t("XÓA / GỘP", "REMOVE")
+                                    } else {
+                                        l.t("GIỮ LẠI", "KEEP")
+                                    })
+                                    .size(9.5)
+                                    .font(MONO_MEDIUM)
+                                    .color(badge_fg)
+                                )
+                                .padding([2, 7])
+                                .style(theme::pill_badge_style(t, badge_bg)),
+                                text(f.path.clone())
+                                    .size(11.5)
+                                    .font(MONO_MEDIUM)
+                                    .color(if remove {
+                                        t.text_secondary
+                                    } else {
+                                        t.text_primary
+                                    })
+                                    .width(Length::Fill),
+                                text(format_unix_local(f.modified_ts))
+                                    .size(10.5)
+                                    .font(MONO_MEDIUM)
+                                    .color(t.text_muted),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([7, 10])
+                        .style(move |_, _| button::Style {
+                            background: None,
+                            text_color: t.text_primary,
+                            ..Default::default()
+                        })
+                        .on_press(Message::ToggleDedupRemove(g.hash.clone(), f.path.clone()));
+
+                        let open_btn = button(icons::external(13.0, t.text_muted))
+                            .padding(5)
+                            .style(theme::icon_action_btn(t, false))
+                            .on_press(Message::OpenInExplorer(f.path.clone()));
+
+                        let row_alpha = if t.is_dark { 0.08 } else { 0.09 };
+                        let file_row = container(
+                            row![toggle_btn, open_btn]
+                                .spacing(4)
+                                .padding(Padding {
+                                    top: 0.0,
+                                    right: 6.0,
+                                    bottom: 0.0,
+                                    left: 0.0,
+                                })
+                                .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(theme::with_alpha(
+                                badge_bg, row_alpha,
+                            ))),
+                            border: Border {
+                                color: theme::with_alpha(badge_bg, 0.24),
+                                width: 1.0,
+                                radius: border::Radius::from(11.0),
+                            },
+                            ..Default::default()
+                        });
+
+                        files_col = files_col.push(file_row);
+                    }
+
+                    let group_card = container(column![g_header, files_col].spacing(10))
+                        .width(Length::Fill)
+                        .padding(14)
+                        .style(theme::card_style(t));
+                    groups_col = groups_col.push(group_card);
+                }
+
+                if total_groups > shown_groups {
+                    let rem = total_groups - shown_groups;
+                    groups_col = groups_col.push(
+                        container(
+                            button(
+                                text(format!(
+                                    "{} (+{} / {} {})",
+                                    l.t("Tải thêm nhóm trùng lặp", "Load More Duplicate Groups"),
+                                    rem.min(120),
+                                    format_count(rem as u64),
+                                    l.t("nhóm còn lại", "remaining")
+                                ))
+                                .size(12.0)
+                                .font(INTER_MEDIUM),
+                            )
+                            .padding([8, 18])
+                            .style(theme::ghost_pill_btn(t))
+                            .on_press(Message::LoadMoreDedup),
+                        )
+                        .width(Length::Fill)
+                        .padding([8, 0])
+                        .center_x(Length::Fill),
+                    );
+                }
+
+                page = page.push(
+                    scrollable(groups_col.padding([0, 4]))
+                        .height(Length::Fill)
+                        .style(theme::scrollable_style(t)),
+                );
+            }
         } else {
             page = page.push(
                 container(
@@ -475,7 +559,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             );
         }
     } else if app.dedup_scanning {
-        let (stage_label, detail_txt, pct) = if let Some(ref p) = app.dedup_progress {
+        let (stage_label, detail_txt, stats_line, pct) = if let Some(ref p) = app.dedup_progress {
             let lbl = match p.stage {
                 1 => l.t(
                     "Tầng 1/4: Thu thập tệp & Lọc Inode",
@@ -527,13 +611,23 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     format_duration(p.elapsed_ms)
                 )
             };
-            (lbl, det, progress_pct)
+            let stats = format!(
+                "{}: {} · {}: {} · {}: {}",
+                l.t("Cùng kích thước", "Size matches"),
+                format_count(p.size_candidates),
+                l.t("Pre-Hash", "Pre-Hash"),
+                format_count(p.prehash_candidates),
+                l.t("Nhóm trùng", "Groups"),
+                format_count(p.groups_found),
+            );
+            (lbl, det, stats, progress_pct)
         } else {
             (
                 l.t(
                     "Đang khởi tạo Pipeline BLAKE3 SIMD 4 tầng...",
                     "Initializing 4-Stage SIMD BLAKE3 Pipeline...",
                 ),
+                String::new(),
                 String::new(),
                 6.0,
             )
@@ -555,26 +649,46 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .height(Length::Fixed(6.0))
         .style(theme::progress_track_style(t));
 
+        let mut progress_col = column![
+            loading_spinner(52.0, app.phase, t),
+            text(stage_label)
+                .size(16.0)
+                .font(INTER_SEMIBOLD)
+                .color(v_txt),
+            bar,
+            text(detail_txt)
+                .size(12.5)
+                .font(MONO_MEDIUM)
+                .color(t.accent_text),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center);
+
+        if !stats_line.is_empty() {
+            progress_col = progress_col.push(
+                text(stats_line)
+                    .size(11.0)
+                    .font(MONO_MEDIUM)
+                    .color(t.text_secondary),
+            );
+        }
+
+        progress_col = progress_col.push(
+            button(
+                text(l.t("Dừng quét (Esc)", "Cancel Scan (Esc)"))
+                    .size(12.0)
+                    .font(INTER_MEDIUM),
+            )
+            .padding([7, 18])
+            .style(theme::accent_soft_btn(t, t.danger, t.danger_text))
+            .on_press(Message::CancelDedup),
+        );
+
         page = page.push(
             container(
-                container(
-                    column![
-                        icons::brand_orb(56.0),
-                        text(stage_label)
-                            .size(16.0)
-                            .font(INTER_SEMIBOLD)
-                            .color(v_txt),
-                        bar,
-                        text(detail_txt)
-                            .size(12.5)
-                            .font(MONO_MEDIUM)
-                            .color(t.accent_text),
-                    ]
-                    .spacing(12)
-                    .align_x(Alignment::Center),
-                )
-                .padding(26)
-                .style(theme::bento_hero_style(t)),
+                container(progress_col)
+                    .padding(26)
+                    .style(theme::bento_hero_style(t)),
             )
             .width(Length::Fill)
             .height(Length::Fill)

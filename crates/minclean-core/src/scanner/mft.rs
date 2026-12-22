@@ -496,7 +496,11 @@ fn assemble_arena_from_records(
         }
     }
 
-    let est_nodes = base_records.iter().filter(|x| x.is_some()).count().max(1024);
+    let est_nodes = base_records
+        .iter()
+        .filter(|x| x.is_some())
+        .count()
+        .max(1024);
     let mut arena = FileArena::with_capacity(drive_root.to_string(), ScanMode::NtfsMft, est_nodes);
 
     let mut mft_to_arena: Vec<u32> = vec![u32::MAX; max_record_index + 1];
@@ -694,10 +698,7 @@ where
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
     let started = Instant::now();
-    let clean_letter = drive_letter
-        .trim()
-        .trim_end_matches('\\')
-        .to_uppercase();
+    let clean_letter = drive_letter.trim().trim_end_matches('\\').to_uppercase();
     if clean_letter.len() != 2 || !clean_letter.ends_with(':') {
         return Err(format!("Invalid drive letter for MFT scan: {drive_letter}"));
     }
@@ -812,46 +813,50 @@ where
             if pending.is_empty() {
                 break;
             }
-            let current_runs = if meta.vcn_runs.is_empty() {
-                fallback_seed.clone()
+            let vcn_chunks: Vec<(u64, Vec<DataRun>)> = if meta.vcn_runs.is_empty() {
+                vec![(0u64, fallback_seed.clone())]
             } else {
-                flatten_sorted_vcn_runs(&mut meta.vcn_runs)
+                let mut sorted = meta.vcn_runs.clone();
+                sorted.sort_by_key(|(vcn, _)| *vcn);
+                sorted
             };
             let mut next_pending = Vec::new();
             let mut progressed = false;
 
             for ext_idx in pending {
                 let target_byte = ext_idx.saturating_mul(record_size as u64);
-                let mut vcn_byte = 0u64;
                 let mut located = false;
 
-                for run in &current_runs {
-                    let run_bytes = run.clusters.saturating_mul(bytes_per_cluster);
-                    if target_byte >= vcn_byte
-                        && target_byte + record_size as u64 <= vcn_byte + run_bytes
-                    {
-                        if let Some(lcn) = run.lcn {
-                            let disk_off = lcn * bytes_per_cluster + (target_byte - vcn_byte);
-                            let aligned_off =
-                                (disk_off / bytes_per_sector as u64) * bytes_per_sector as u64;
-                            let inner_off = (disk_off - aligned_off) as usize;
-                            let read_len = (inner_off + record_size).div_ceil(bytes_per_sector)
-                                * bytes_per_sector;
-                            let mut ext_buf = vec![0u8; read_len];
-                            if read_exact_at(handle, aligned_off, &mut ext_buf).is_ok() {
-                                let ext_meta = extract_mft_data_runs(
-                                    &ext_buf[inner_off..inner_off + record_size],
-                                );
-                                if !ext_meta.vcn_runs.is_empty() {
-                                    meta.vcn_runs.extend(ext_meta.vcn_runs);
-                                    progressed = true;
+                'chunk_search: for (chunk_lowest_vcn, runs) in &vcn_chunks {
+                    let mut vcn_byte = chunk_lowest_vcn.saturating_mul(bytes_per_cluster);
+                    for run in runs {
+                        let run_bytes = run.clusters.saturating_mul(bytes_per_cluster);
+                        if target_byte >= vcn_byte
+                            && target_byte + record_size as u64 <= vcn_byte + run_bytes
+                        {
+                            if let Some(lcn) = run.lcn {
+                                let disk_off = lcn * bytes_per_cluster + (target_byte - vcn_byte);
+                                let aligned_off =
+                                    (disk_off / bytes_per_sector as u64) * bytes_per_sector as u64;
+                                let inner_off = (disk_off - aligned_off) as usize;
+                                let read_len = (inner_off + record_size).div_ceil(bytes_per_sector)
+                                    * bytes_per_sector;
+                                let mut ext_buf = vec![0u8; read_len];
+                                if read_exact_at(handle, aligned_off, &mut ext_buf).is_ok() {
+                                    let ext_meta = extract_mft_data_runs(
+                                        &ext_buf[inner_off..inner_off + record_size],
+                                    );
+                                    if !ext_meta.vcn_runs.is_empty() {
+                                        meta.vcn_runs.extend(ext_meta.vcn_runs);
+                                        progressed = true;
+                                    }
+                                    located = true;
                                 }
-                                located = true;
                             }
+                            break 'chunk_search;
                         }
-                        break;
+                        vcn_byte = vcn_byte.saturating_add(run_bytes);
                     }
-                    vcn_byte = vcn_byte.saturating_add(run_bytes);
                 }
                 if !located {
                     next_pending.push(ext_idx);
@@ -877,8 +882,8 @@ where
     let est_total_records = (mft_valid_bytes / record_size as u64) as usize;
     let mut parsed_records: Vec<ParsedMftRecord> = Vec::with_capacity(est_total_records / 2);
 
-    let chunk_size = (((4 * 1024 * 1024) / bytes_per_cluster as usize).max(1))
-        * (bytes_per_cluster as usize);
+    let chunk_size =
+        (((4 * 1024 * 1024) / bytes_per_cluster as usize).max(1)) * (bytes_per_cluster as usize);
     let mut io_buf = vec![0u8; chunk_size];
 
     let mut mft_bytes_processed: u64 = 0;
@@ -931,8 +936,8 @@ where
             mft_bytes_processed += bytes_consumed;
 
             if last_emit.elapsed().as_millis() >= 50 {
-                let pct = ((mft_bytes_processed as f64 / mft_valid_bytes as f64) * 80.0)
-                    .min(80.0) as f32;
+                let pct =
+                    ((mft_bytes_processed as f64 / mft_valid_bytes as f64) * 80.0).min(80.0) as f32;
                 on_progress(ScanProgress {
                     scan_mode: ScanMode::NtfsMft,
                     phase: "reading_mft".to_string(),
@@ -1088,7 +1093,9 @@ mod tests {
 
     #[test]
     fn decodes_signed_ntfs_data_runs() {
-        let raw: &[u8] = &[0x22, 0x00, 0x01, 0x00, 0x04, 0x11, 0x20, 0xF0, 0x01, 0x08, 0x00];
+        let raw: &[u8] = &[
+            0x22, 0x00, 0x01, 0x00, 0x04, 0x11, 0x20, 0xF0, 0x01, 0x08, 0x00,
+        ];
         let runs = decode_data_runs(raw);
         assert_eq!(
             runs,
@@ -1145,7 +1152,8 @@ mod tests {
 
     #[test]
     fn sparse_without_compressed_field_does_not_read_runlist_as_size() {
-        let mut rec = build_synthetic_mft_record(false, 0, 5, "sparse.dat", 3, 65536, 4096, 0, None);
+        let mut rec =
+            build_synthetic_mft_record(false, 0, 5, "sparse.dat", 3, 65536, 4096, 0, None);
         // Set SPARSE flag while leaving mapping_pairs_offset = 64 (no CompressedSize field!)
         // Put huge garbage at offset +64 (runlist area) and verify parser reads offset +40 instead!
         assert!(apply_usa_fixup(&mut rec));
@@ -1172,8 +1180,7 @@ mod tests {
         let dir_rec = build_synthetic_mft_record(true, 0, 5, "Dự_Án", 1, 0, 0, 0, None);
         let file_base =
             build_synthetic_mft_record(false, 0, 10, "bundle.iso", 3, 500_000, 524_288, 0, None);
-        let file_ext =
-            build_synthetic_mft_record(false, 11, 0, "", 1, 500_000, 524_288, 0, None);
+        let file_ext = build_synthetic_mft_record(false, 11, 0, "", 1, 500_000, 524_288, 0, None);
 
         let r1 = parse_mft_record(10, &dir_rec).unwrap();
         let r2 = parse_mft_record(11, &file_base).unwrap();

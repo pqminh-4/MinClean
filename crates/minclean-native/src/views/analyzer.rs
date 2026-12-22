@@ -1,23 +1,31 @@
-use crate::app::{AnalyzerSort, Message, MinCleanApp, NavTab, VizMode};
-use crate::i18n::{format_bytes, format_count, format_duration};
+use crate::app::{
+    AnalyzerSort, AnalyzerViewMode, Message, MinCleanApp, VizMode, ANALYZER_SEARCH_ID,
+};
+use crate::i18n::{format_bytes, format_count, format_duration, format_unix_local};
 use crate::icons;
 use crate::theme::{
     self, bento_tile, category_color, cyan_graphic, cyan_text, violet_graphic, violet_text,
     DISPLAY_BOLD, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
 };
+use crate::views::components::loading_spinner;
 use crate::viz::sunburst::branch_color_for_rank;
-use crate::viz::{OverviewRing, OverviewSunburst, StudioSunburst, StudioTreemap};
+use crate::viz::{StudioSunburst, StudioTreemap};
 use iced::border;
 use iced::widget::{
-    button, canvas, column, container, mouse_area, row, scrollable, space, text, text_input, Column,
+    button, canvas, column, container, mouse_area, row, scrollable, space, text, text_input,
+    Column, Id,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
-use minclean_core::cleaner::CleanerCategory;
-use minclean_core::scanner::arena::{ScanMode, FLAG_DEV_ARTIFACT};
+use minclean_core::scanner::arena::{ScanMode, FLAG_COMPRESSED, FLAG_DEV_ARTIFACT, FLAG_SPARSE};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
     let t = app.current_theme();
+    let check_ink = if t.is_dark {
+        Color::from_rgb(0.02, 0.05, 0.08)
+    } else {
+        Color::WHITE
+    };
 
     if let Some(ref arena) = app.arena {
         let cur_id = app
@@ -26,7 +34,6 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         let breadcrumbs = arena.breadcrumbs(cur_id);
         let can_zoom_out = breadcrumbs.len() > 1;
 
-        // Only attach full drive total/free capacity when scanning an actual drive root (not a subfolder!)
         let matched_drive = if arena.is_drive_root() {
             app.drives
                 .iter()
@@ -36,7 +43,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         };
 
         let parent_node = &arena.nodes[cur_id as usize];
-        let parent_total = parent_node.effective_size(app.use_logical).max(1);
+        // P1 FIX: Display exact `parent_bytes` (0 B when empty!) — only use `.max(1)` for ratio division!
+        let parent_bytes = parent_node.effective_size(app.use_logical);
+        let parent_ratio_denom = parent_bytes.max(1);
 
         // === LEFT FOCAL BENTO HERO CARD: 120-TICK SUNBURST OR 2.5D CUSHION TREEMAP ===
         let viz_mapped: Element<'_, Message> = match app.viz_mode {
@@ -212,15 +221,17 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     viz_switcher,
                     container(
                         text(format!(
-                            "{} {}",
+                            "{} {} · {} {}",
                             format_count(parent_node.desc_files as u64),
-                            l.t("tệp", "files")
+                            l.t("tệp", "files"),
+                            format_count(parent_node.desc_dirs as u64),
+                            l.t("thư mục", "dirs")
                         ))
-                        .size(10.5)
+                        .size(10.0)
                         .font(MONO_MEDIUM)
                         .color(t.accent_text)
                     )
-                    .padding([4, 10])
+                    .padding([4, 9])
                     .style(theme::pill_badge_style(t, t.accent_from)),
                 ]
                 .spacing(8)
@@ -238,7 +249,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .padding(16)
         .style(theme::bento_hero_style(t));
 
-        // === RIGHT COLUMN: KPI BENTO TILES + FOLDER BREAKDOWN BENTO CARD ===
+        // === RIGHT COLUMN: KPI BENTO TILES + FOLDER / LARGEST FILES BREAKDOWN ===
         let scope_kpi = bento_tile(
             t,
             14,
@@ -247,7 +258,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .size(10.0)
                     .font(MONO_MEDIUM)
                     .color(t.text_muted),
-                text(format_bytes(parent_total))
+                text(format_bytes(parent_bytes))
                     .size(21.0)
                     .font(MONO_MEDIUM)
                     .color(t.ok_text),
@@ -276,11 +287,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             } else {
                 t.accent_from
             };
-            let bar_to = if free_pct < 12.0 {
-                t.warn
-            } else {
-                t.accent_to
-            };
+            let bar_to = if free_pct < 12.0 { t.warn } else { t.accent_to };
             let health_bar = container(
                 row![
                     container(space::horizontal())
@@ -348,9 +355,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .font(MONO_MEDIUM)
                     .color(t.text_primary),
                     text(format!(
-                        "{} {}",
+                        "{} {} · {} {}",
                         format_count(parent_node.desc_files as u64),
-                        l.t("tệp được lập chỉ mục", "indexed files")
+                        l.t("tệp", "files"),
+                        format_count(parent_node.desc_dirs as u64),
+                        l.t("thư mục", "dirs")
                     ))
                     .size(10.5)
                     .color(t.text_secondary),
@@ -365,7 +374,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         ]
         .spacing(12);
 
-        // Scrollable breadcrumb strip + Refresh button
+        // Navigation buttons (Home + Up) + Scrollable Breadcrumbs + Rescan
         let mut crumb_row = row![].spacing(4).align_y(Alignment::Center);
         for (idx, bc) in breadcrumbs.iter().enumerate() {
             if idx > 0 {
@@ -394,6 +403,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         }
 
         let top_bar = row![
+            button(text("⌂").size(12.5).font(INTER_MEDIUM))
+                .padding([4, 8])
+                .style(theme::ghost_pill_btn(t))
+                .on_press_maybe(can_zoom_out.then_some(Message::GoHomeNode)),
+            button(text("↑").size(12.0).font(INTER_BOLD))
+                .padding([4, 8])
+                .style(theme::ghost_pill_btn(t))
+                .on_press_maybe(can_zoom_out.then_some(Message::ZoomOut)),
             scrollable(crumb_row)
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(3).scroller_width(3),
@@ -412,251 +429,425 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .style(theme::ghost_pill_btn(t))
             .on_press_maybe((!app.scanning).then_some(Message::RescanCurrent)),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center);
 
-        // Filter input + Sort pills + Allocated/Logical switch
-        let controls_row = row![
-            text_input(
-                l.t("Lọc nhanh tệp / thư mục...", "Filter files or folders..."),
-                &app.analyzer_filter,
+        // View mode switcher (Folders | Largest Files) + Sort pills (with Asc/Desc arrow!) + Allocated/Logical
+        let is_folders = app.analyzer_view_mode == AnalyzerViewMode::Folders;
+        let sort_label = |base: &'static str, kind: AnalyzerSort| -> String {
+            if app.analyzer_sort == kind {
+                format!("{base} {}", app.analyzer_sort_dir.arrow())
+            } else {
+                base.to_string()
+            }
+        };
+
+        let mode_and_sort_row = row![
+            button(
+                text(l.t("Thư mục", "Folders"))
+                    .size(11.0)
+                    .font(INTER_SEMIBOLD)
             )
-            .on_input(Message::AnalyzerFilterChanged)
-            .padding([7, 12])
-            .size(12)
-            .style(theme::input_style(t))
-            .width(Length::Fill),
-            button(text(l.t("Dung lượng", "Size")).size(11).font(INTER_MEDIUM))
-                .padding([6, 9])
-                .style(theme::drive_pill_btn(
-                    t,
-                    app.analyzer_sort == AnalyzerSort::Size
-                ))
-                .on_press(Message::SetAnalyzerSort(AnalyzerSort::Size)),
-            button(text(l.t("Tên", "Name")).size(11).font(INTER_MEDIUM))
-                .padding([6, 9])
-                .style(theme::drive_pill_btn(
-                    t,
-                    app.analyzer_sort == AnalyzerSort::Name
-                ))
-                .on_press(Message::SetAnalyzerSort(AnalyzerSort::Name)),
-            button(text(l.t("Số tệp", "Files")).size(11).font(INTER_MEDIUM))
-                .padding([6, 9])
-                .style(theme::drive_pill_btn(
-                    t,
-                    app.analyzer_sort == AnalyzerSort::Files
-                ))
-                .on_press(Message::SetAnalyzerSort(AnalyzerSort::Files)),
+            .padding([5, 10])
+            .style(theme::drive_pill_btn(t, is_folders))
+            .on_press(Message::SetAnalyzerViewMode(AnalyzerViewMode::Folders)),
+            button(
+                text(l.t("Tệp lớn nhất", "Largest Files"))
+                    .size(11.0)
+                    .font(INTER_SEMIBOLD)
+            )
+            .padding([5, 10])
+            .style(theme::drive_pill_btn(t, !is_folders))
+            .on_press(Message::SetAnalyzerViewMode(AnalyzerViewMode::LargestFiles)),
+            space::horizontal(),
+            button(
+                text(sort_label(l.t("Dung lượng", "Size"), AnalyzerSort::Size))
+                    .size(10.5)
+                    .font(INTER_MEDIUM)
+            )
+            .padding([5, 8])
+            .style(theme::drive_pill_btn(
+                t,
+                app.analyzer_sort == AnalyzerSort::Size
+            ))
+            .on_press(Message::SetAnalyzerSort(AnalyzerSort::Size)),
+            button(
+                text(sort_label(l.t("Tên", "Name"), AnalyzerSort::Name))
+                    .size(10.5)
+                    .font(INTER_MEDIUM)
+            )
+            .padding([5, 8])
+            .style(theme::drive_pill_btn(
+                t,
+                app.analyzer_sort == AnalyzerSort::Name
+            ))
+            .on_press(Message::SetAnalyzerSort(AnalyzerSort::Name)),
+            if is_folders {
+                Element::from(
+                    button(
+                        text(sort_label(l.t("Số tệp", "Files"), AnalyzerSort::Files))
+                            .size(10.5)
+                            .font(INTER_MEDIUM),
+                    )
+                    .padding([5, 8])
+                    .style(theme::drive_pill_btn(
+                        t,
+                        app.analyzer_sort == AnalyzerSort::Files,
+                    ))
+                    .on_press(Message::SetAnalyzerSort(AnalyzerSort::Files)),
+                )
+            } else {
+                space::horizontal().width(Length::Fixed(0.0)).into()
+            },
             button(
                 text(if app.use_logical {
                     l.t("Gốc", "Logical")
                 } else {
                     l.t("Đĩa", "Allocated")
                 })
-                .size(11)
+                .size(10.5)
                 .font(MONO_MEDIUM),
             )
-            .padding([6, 10])
+            .padding([5, 9])
             .style(theme::ghost_pill_btn(t))
             .on_press(Message::ToggleUseLogical),
         ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        // Filter search input + clear `×` button
+        let mut filter_row = row![text_input(
+            l.t(
+                "Lọc nhanh tệp / thư mục (Ctrl+F)...",
+                "Filter files or folders (Ctrl+F)..."
+            ),
+            &app.analyzer_filter,
+        )
+        .id(Id::new(ANALYZER_SEARCH_ID))
+        .on_input(Message::AnalyzerFilterChanged)
+        .padding([6, 12])
+        .size(12)
+        .style(theme::input_style(t))
+        .width(Length::Fill),]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        // Preserve original size-descending rank so dot colors ALWAYS match Sunburst wedges!
-        let children = arena.children_of(cur_id);
-        let mut ranked: Vec<(u32, u64)> = children
-            .iter()
-            .copied()
-            .filter_map(|cid| {
-                let cn = arena.nodes.get(cid as usize)?;
-                if cn.is_deleted() {
-                    return None;
-                }
-                Some((cid, cn.effective_size(app.use_logical)))
-            })
-            .collect();
-        if app.use_logical {
-            ranked.sort_unstable_by_key(|&(_, sz)| std::cmp::Reverse(sz));
+        if !app.analyzer_filter.is_empty() {
+            filter_row = filter_row.push(
+                button(text("×").size(13.0).font(INTER_BOLD))
+                    .padding([5, 9])
+                    .style(theme::ghost_pill_btn(t))
+                    .on_press(Message::AnalyzerFilterChanged(String::new())),
+            );
         }
 
-        let filter_lower = app.analyzer_filter.trim().to_ascii_lowercase();
-        let mut visible: Vec<(usize, u32, u64)> = ranked
-            .into_iter()
-            .enumerate()
-            .filter(|&(_, (cid, _))| {
-                filter_lower.is_empty()
-                    || arena
-                        .node_name(cid)
-                        .to_ascii_lowercase()
-                        .contains(&filter_lower)
-            })
-            .map(|(rank, (cid, sz))| (rank, cid, sz))
-            .collect();
-
-        match app.analyzer_sort {
-            AnalyzerSort::Size => {}
-            AnalyzerSort::Name => {
-                visible.sort_unstable_by(|a, b| {
-                    arena
-                        .node_name(a.1)
-                        .to_ascii_lowercase()
-                        .cmp(&arena.node_name(b.1).to_ascii_lowercase())
-                });
-            }
-            AnalyzerSort::Files => {
-                visible.sort_unstable_by_key(|a| {
-                    let n = &arena.nodes[a.1 as usize];
-                    std::cmp::Reverse(if n.is_dir() { n.desc_files } else { 1 })
-                });
-            }
-        }
-
+        // Cached visible rows (eliminates O(N log N) sorting on hover!)
+        let visible = app.analyzer_visible_rows(arena, cur_id);
         let total_items = visible.len();
         let shown_count = total_items.min(app.analyzer_limit);
         let mut list_col = Column::new().spacing(2);
 
-        for (rank, cid, sz) in visible.into_iter().take(app.analyzer_limit) {
-            let cn = &arena.nodes[cid as usize];
-            let raw_name = arena.node_name(cid);
-            let display_name = if raw_name.chars().count() > 38 {
-                format!("{}…", raw_name.chars().take(37).collect::<String>())
+        if total_items == 0 {
+            let empty_msg = if !app.analyzer_filter.trim().is_empty() {
+                l.t(
+                    "Không có tệp hoặc thư mục nào khớp bộ lọc.",
+                    "No files or folders match your filter.",
+                )
             } else {
-                raw_name.to_string()
+                l.t(
+                    "Thư mục này hiện đang trống.",
+                    "This folder is currently empty.",
+                )
             };
-            let is_dev = (cn.flags & FLAG_DEV_ARTIFACT) != 0;
-            let dot_color = branch_color_for_rank(rank, is_dev, t);
-            let frac = (sz as f32 / parent_total as f32).clamp(0.0, 1.0);
-            let is_hovered = app.hovered_node_id == Some(cid);
-
-            let dot = container(space::horizontal().width(Length::Fixed(8.5)))
-                .width(Length::Fixed(8.5))
-                .height(Length::Fixed(8.5))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dot_color)),
-                    border: Border {
-                        radius: border::Radius::from(999.0),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-
-            let bar_fill_portion = ((frac * 1000.0).round() as u16).max(if sz > 0 { 8 } else { 0 });
-            let bar_empty_portion = 1000u16.saturating_sub(bar_fill_portion).max(1);
-
-            let micro_bar = container(
-                row![
-                    container(space::horizontal())
-                        .width(Length::FillPortion(bar_fill_portion.max(1)))
-                        .height(Length::Fixed(3.5))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(dot_color)),
-                            border: Border {
-                                radius: border::Radius::from(999.0),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
-                    space::horizontal().width(Length::FillPortion(bar_empty_portion)),
-                ]
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(3.5))
-            .style(theme::progress_track_style(t));
-
-            let mut title_line = row![
-                dot,
-                text(display_name)
-                    .size(12.5)
-                    .font(INTER_MEDIUM)
-                    .color(t.text_primary),
-            ]
-            .spacing(9)
-            .align_y(Alignment::Center);
-
-            if is_dev {
-                title_line = title_line.push(
-                    container(
-                        text("DEV")
-                            .size(9.0)
-                            .font(MONO_MEDIUM)
-                            .color(t.warn_text),
-                    )
-                    .padding([1, 5])
-                    .style(theme::pill_badge_style(t, t.warn)),
-                );
-            }
-
-            let row_body = column![
-                row![
-                    title_line,
-                    space::horizontal(),
-                    text(format_bytes(sz))
-                        .size(12.0)
-                        .font(MONO_MEDIUM)
-                        .color(if is_hovered {
-                            t.accent_text
-                        } else {
-                            t.text_primary
-                        }),
-                ]
-                .align_y(Alignment::Center),
-                row![
-                    space::horizontal().width(Length::Fixed(17.5)),
-                    micro_bar,
-                ]
-                .align_y(Alignment::Center),
-            ]
-            .spacing(6);
-
-            let clickable = button(row_body)
-                .width(Length::Fill)
-                .padding([8, 10])
-                .style(theme::row_hover_btn(t, is_hovered))
-                .on_press(if cn.is_dir() {
-                    Message::NavigateNode(cid)
-                } else {
-                    Message::OpenNodeContext(cid)
-                });
-
-            let interactive = mouse_area(clickable)
-                .on_enter(Message::VizHover(Some(cid)))
-                .on_exit(Message::VizHover(None))
-                .on_right_press(Message::OpenNodeContext(cid));
-
-            let divider = container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(theme::subtle_divider_style(t));
-
-            list_col = list_col.push(interactive).push(divider);
-        }
-
-        if total_items > shown_count {
-            let remaining = total_items - shown_count;
             list_col = list_col.push(
                 container(
-                    button(
-                        text(format!(
-                            "{} (+{} / {} {})",
-                            l.t("Tải thêm mục", "Load More Items"),
-                            remaining.min(120),
-                            format_count(remaining as u64),
-                            l.t("còn lại", "remaining")
-                        ))
-                        .size(11.5)
-                        .font(INTER_MEDIUM),
-                    )
-                    .padding([7, 16])
-                    .style(theme::ghost_pill_btn(t))
-                    .on_press(Message::LoadMoreAnalyzer),
+                    column![
+                        icons::folder(32.0, t.text_muted),
+                        text(empty_msg).size(12.5).color(t.text_secondary),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([10, 0])
+                .padding(32)
                 .center_x(Length::Fill),
             );
+        } else {
+            for (rank, cid, sz) in visible.into_iter().take(app.analyzer_limit) {
+                let cn = &arena.nodes[cid as usize];
+                let raw_name = arena.node_name(cid);
+                let display_name = if raw_name.chars().count() > 36 {
+                    format!("{}…", raw_name.chars().take(35).collect::<String>())
+                } else {
+                    raw_name.to_string()
+                };
+                let is_dev = (cn.flags & FLAG_DEV_ARTIFACT) != 0;
+                let is_compressed = (cn.flags & FLAG_COMPRESSED) != 0;
+                let is_sparse = (cn.flags & FLAG_SPARSE) != 0;
+                let dot_color = branch_color_for_rank(rank, is_dev, t);
+                let frac = (sz as f32 / parent_ratio_denom as f32).clamp(0.0, 1.0);
+                let is_hovered = app.hovered_node_id == Some(cid);
+                let is_checked = app.analyzer_selected.contains(&cid);
+
+                let select_cb = button(
+                    container(if is_checked {
+                        Element::from(icons::check(10.0, check_ink))
+                    } else {
+                        space::horizontal().into()
+                    })
+                    .width(Length::Fixed(15.0))
+                    .height(Length::Fixed(15.0))
+                    .center_x(Length::Fixed(15.0))
+                    .center_y(Length::Fixed(15.0))
+                    .style(theme::checkbox_style(
+                        t,
+                        is_checked,
+                        t.accent_from,
+                    )),
+                )
+                .padding([2, 2])
+                .style(move |_, _| button::Style {
+                    background: None,
+                    ..Default::default()
+                })
+                .on_press(Message::ToggleAnalyzerSelect(cid));
+
+                let dot = container(space::horizontal().width(Length::Fixed(8.0)))
+                    .width(Length::Fixed(8.0))
+                    .height(Length::Fixed(8.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dot_color)),
+                        border: Border {
+                            radius: border::Radius::from(999.0),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+
+                let bar_fill_portion =
+                    ((frac * 1000.0).round() as u16).max(if sz > 0 { 8 } else { 0 });
+                let bar_empty_portion = 1000u16.saturating_sub(bar_fill_portion).max(1);
+
+                let micro_bar = container(
+                    row![
+                        container(space::horizontal())
+                            .width(Length::FillPortion(bar_fill_portion.max(1)))
+                            .height(Length::Fixed(3.5))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(dot_color)),
+                                border: Border {
+                                    radius: border::Radius::from(999.0),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        space::horizontal().width(Length::FillPortion(bar_empty_portion)),
+                    ]
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(3.5))
+                .style(theme::progress_track_style(t));
+
+                let mut title_line = row![
+                    dot,
+                    text(display_name)
+                        .size(12.5)
+                        .font(INTER_MEDIUM)
+                        .color(t.text_primary),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center);
+
+                if is_dev {
+                    title_line = title_line.push(
+                        container(text("DEV").size(8.5).font(MONO_MEDIUM).color(t.warn_text))
+                            .padding([1, 5])
+                            .style(theme::pill_badge_style(t, t.warn)),
+                    );
+                }
+                if is_compressed {
+                    title_line = title_line.push(
+                        container(text("CMP").size(8.5).font(MONO_MEDIUM).color(t.accent_text))
+                            .padding([1, 5])
+                            .style(theme::pill_badge_style(t, t.accent_from)),
+                    );
+                }
+                if is_sparse {
+                    title_line = title_line.push(
+                        container(text("SPR").size(8.5).font(MONO_MEDIUM).color(cyan_text(t)))
+                            .padding([1, 5])
+                            .style(theme::pill_badge_style(t, cyan_graphic(t))),
+                    );
+                }
+                if cn.hardlink_count > 1 {
+                    title_line = title_line.push(
+                        container(
+                            text(format!("×{}", cn.hardlink_count))
+                                .size(8.5)
+                                .font(MONO_MEDIUM)
+                                .color(violet_text(t)),
+                        )
+                        .padding([1, 5])
+                        .style(theme::pill_badge_style(t, violet_graphic(t))),
+                    );
+                }
+
+                let meta_hint = if !is_folders {
+                    let full = arena.full_path(cid);
+                    let short_p = if full.chars().count() > 54 {
+                        format!(
+                            "…{}",
+                            full.chars()
+                                .skip(full.chars().count().saturating_sub(53))
+                                .collect::<String>()
+                        )
+                    } else {
+                        full
+                    };
+                    format!("{short_p} · {}", format_unix_local(cn.modified_ts))
+                } else if cn.is_dir() {
+                    format!(
+                        "{} {} · {} {}",
+                        format_count(cn.desc_files as u64),
+                        l.t("tệp", "files"),
+                        format_count(cn.desc_dirs as u64),
+                        l.t("thư mục", "dirs")
+                    )
+                } else {
+                    format_unix_local(cn.modified_ts)
+                };
+
+                let row_body = column![
+                    row![
+                        title_line,
+                        space::horizontal(),
+                        text(format_bytes(sz))
+                            .size(12.0)
+                            .font(MONO_MEDIUM)
+                            .color(if is_hovered {
+                                t.accent_text
+                            } else {
+                                t.text_primary
+                            }),
+                    ]
+                    .align_y(Alignment::Center),
+                    row![
+                        space::horizontal().width(Length::Fixed(15.0)),
+                        text(meta_hint)
+                            .size(9.5)
+                            .font(MONO_MEDIUM)
+                            .color(t.text_muted),
+                    ],
+                    row![space::horizontal().width(Length::Fixed(15.0)), micro_bar,]
+                        .align_y(Alignment::Center),
+                ]
+                .spacing(4);
+
+                let clickable = button(row_body)
+                    .width(Length::Fill)
+                    .padding([7, 8])
+                    .style(theme::row_hover_btn(t, is_hovered || is_checked))
+                    .on_press(if cn.is_dir() {
+                        Message::NavigateNode(cid)
+                    } else {
+                        Message::OpenNodeContext(cid)
+                    });
+
+                let row_with_cb = row![select_cb, clickable]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+
+                let interactive = mouse_area(row_with_cb)
+                    .on_enter(Message::VizHover(Some(cid)))
+                    .on_exit(Message::VizHover(None))
+                    .on_right_press(Message::OpenNodeContext(cid));
+
+                let divider = container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(theme::subtle_divider_style(t));
+
+                list_col = list_col.push(interactive).push(divider);
+            }
+
+            if total_items > shown_count {
+                let remaining = total_items - shown_count;
+                list_col = list_col.push(
+                    container(
+                        button(
+                            text(format!(
+                                "{} (+{} / {} {})",
+                                l.t("Tải thêm mục", "Load More Items"),
+                                remaining.min(120),
+                                format_count(remaining as u64),
+                                l.t("còn lại", "remaining")
+                            ))
+                            .size(11.5)
+                            .font(INTER_MEDIUM),
+                        )
+                        .padding([7, 16])
+                        .style(theme::ghost_pill_btn(t))
+                        .on_press(Message::LoadMoreAnalyzer),
+                    )
+                    .width(Length::Fill)
+                    .padding([10, 0])
+                    .center_x(Length::Fill),
+                );
+            }
         }
+
+        // Batch Multi-Select Action Bar (when user checks >= 1 item!)
+        let batch_bar: Element<'_, Message> = if !app.analyzer_selected.is_empty() {
+            let sel_bytes: u64 = app
+                .analyzer_selected
+                .iter()
+                .filter_map(|&id| arena.nodes.get(id as usize))
+                .map(|n| n.effective_size(app.use_logical))
+                .sum();
+            container(
+                row![
+                    text(format!(
+                        "{} {} · {}",
+                        app.analyzer_selected.len(),
+                        l.t("đã chọn", "selected"),
+                        format_bytes(sel_bytes)
+                    ))
+                    .size(11.0)
+                    .font(MONO_MEDIUM)
+                    .color(t.accent_text),
+                    space::horizontal(),
+                    button(text(l.t("Bỏ chọn", "Clear")).size(10.5).font(INTER_MEDIUM))
+                        .padding([4, 9])
+                        .style(theme::ghost_pill_btn(t))
+                        .on_press(Message::ClearAnalyzerSelection),
+                    button(text("Dry-Run").size(10.5).font(INTER_MEDIUM))
+                        .padding([4, 9])
+                        .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                        .on_press(Message::PreviewAnalyzerBatchDryRun),
+                    button(text("Recycle Bin").size(10.5).font(INTER_SEMIBOLD))
+                        .padding([4, 10])
+                        .style(theme::accent_soft_btn(t, t.warn, t.warn_text))
+                        .on_press(Message::RequestDeleteAnalyzerBatch(false)),
+                    button(
+                        text(l.t("Xóa vĩnh viễn", "Permanent"))
+                            .size(10.5)
+                            .font(INTER_SEMIBOLD)
+                    )
+                    .padding([4, 10])
+                    .style(theme::danger_cta_btn(t))
+                    .on_press(Message::RequestDeleteAnalyzerBatch(true)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::card_accent_style(t, t.accent_from))
+            .into()
+        } else {
+            space::vertical().height(Length::Fixed(0.0)).into()
+        };
 
         let footer_summary = row![
             text(format!(
@@ -690,13 +881,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         let breakdown_card = container(
             column![
                 top_bar,
-                controls_row,
+                mode_and_sort_row,
+                filter_row,
+                batch_bar,
                 scrollable(list_col)
                     .height(Length::Fill)
                     .style(theme::scrollable_style(t)),
                 footer_summary,
             ]
-            .spacing(9)
+            .spacing(8)
             .height(Length::Fill),
         )
         .width(Length::Fill)
@@ -714,22 +907,22 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
-    } else if app.scanning {
-        // Scanning Telemetry Bento Hero with accurate mode label & Mint Cleanse gradient progress bar
-        let (mode_label, pct, status_txt) = if let Some(ref p) = app.scan_progress {
+    } else {
+        // === SCANNING TELEMETRY BENTO HERO (with live phase & animated spinner) ===
+        let (mode_label, phase_label, pct, status_txt) = if let Some(ref p) = app.scan_progress {
             let mode = if p.scan_mode == ScanMode::NtfsMft {
                 "NTFS $MFT"
             } else {
                 "Win32 Parallel"
             };
             let txt = format!(
-                "{mode} · {} {} · {} · {}",
+                "{} {} · {} · {}",
                 format_count(p.files_scanned),
                 l.t("tệp đã đọc", "files indexed"),
                 format_bytes(p.bytes_scanned),
                 format_duration(p.elapsed_ms)
             );
-            (mode, p.percent.clamp(2.0, 100.0), txt)
+            (mode, p.phase.clone(), p.percent.clamp(2.0, 100.0), txt)
         } else {
             let likely_mft = app.elevation.is_elevated
                 && app
@@ -754,6 +947,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 } else {
                     "Win32 Parallel"
                 },
+                String::new(),
                 4.0,
                 init_txt.to_string(),
             )
@@ -775,10 +969,16 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .height(Length::Fixed(6.0))
         .style(theme::progress_track_style(t));
 
+        let badge_txt = if phase_label.is_empty() {
+            format!("{mode_label} · {pct:.0}%")
+        } else {
+            format!("{mode_label} · {phase_label} · {pct:.0}%")
+        };
+
         container(
             container(
                 column![
-                    icons::brand_orb(64.0),
+                    loading_spinner(56.0, app.phase, t),
                     text(format!(
                         "{} {}",
                         l.t("Đang quét siêu tốc", "Scanning"),
@@ -787,14 +987,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .size(20)
                     .font(DISPLAY_BOLD)
                     .color(t.text_primary),
-                    container(
-                        text(format!("{mode_label} · {pct:.0}%"))
-                            .size(11)
-                            .font(MONO_MEDIUM)
-                            .color(t.ok_text)
-                    )
-                    .padding([3, 10])
-                    .style(theme::pill_badge_style(t, t.ok)),
+                    container(text(badge_txt).size(11).font(MONO_MEDIUM).color(t.ok_text))
+                        .padding([3, 10])
+                        .style(theme::pill_badge_style(t, t.ok)),
                     progress_bar,
                     text(status_txt)
                         .size(13)
@@ -820,734 +1015,5 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .into()
-    } else {
-        // === HOME SPATIAL BENTO COMMAND DECK (OPTION 1 — MATCHING minclean_01_bento.png) ===
-        let mut win_bytes = 0u64;
-        let mut gpu_bytes = 0u64;
-        let mut browser_bytes = 0u64;
-        let mut cleaner_files = 0u64;
-        for target in &app.cleaner_targets {
-            cleaner_files = cleaner_files.saturating_add(target.file_count);
-            match target.category {
-                CleanerCategory::Windows => win_bytes = win_bytes.saturating_add(target.size_bytes),
-                CleanerCategory::GpuShader => {
-                    gpu_bytes = gpu_bytes.saturating_add(target.size_bytes)
-                }
-                CleanerCategory::AppBrowser => {
-                    browser_bytes = browser_bytes.saturating_add(target.size_bytes)
-                }
-            }
-        }
-        let dev_cache_bytes: u64 = app.dev_global_caches.iter().map(|c| c.size_bytes).sum();
-        let dev_cache_files: u64 = app.dev_global_caches.iter().map(|c| c.file_count).sum();
-        let total_reclaim = win_bytes
-            .saturating_add(gpu_bytes)
-            .saturating_add(browser_bytes)
-            .saturating_add(dev_cache_bytes);
-        let total_cache_files = cleaner_files.saturating_add(dev_cache_files);
-
-        let primary_drive = app
-            .drives
-            .iter()
-            .find(|d| d.is_system_drive)
-            .or_else(|| app.drives.first());
-
-        let primary_drive_title = primary_drive
-            .map(|d| {
-                format!(
-                    "{}\\ {}",
-                    d.letter,
-                    crate::app::format_media_label(d.media_type)
-                )
-            })
-            .unwrap_or_else(|| l.t("Ổ đĩa hệ thống", "System Volume").to_string());
-
-        let ring_max = dev_cache_bytes
-            .max(win_bytes)
-            .max(gpu_bytes)
-            .max(browser_bytes)
-            .max(1);
-        let scale_ring = |b: u64| -> f32 {
-            if b == 0 {
-                0.0
-            } else {
-                (0.20 + 0.64 * (b as f64 / ring_max as f64) as f32).clamp(0.16, 0.84)
-            }
-        };
-
-        let rings = if total_reclaim > 0 {
-            vec![
-                OverviewRing {
-                    fraction: scale_ring(dev_cache_bytes),
-                    start_turn: 0.03,
-                    color: t.accent_to, // #34D399 Emerald
-                },
-                OverviewRing {
-                    fraction: scale_ring(win_bytes),
-                    start_turn: 0.16,
-                    color: t.accent_from, // #14B8A6 Mint
-                },
-                OverviewRing {
-                    fraction: scale_ring(gpu_bytes),
-                    start_turn: 0.52,
-                    color: cyan_graphic(t), // #38BDF8 Sky
-                },
-                OverviewRing {
-                    fraction: scale_ring(browser_bytes),
-                    start_turn: 0.68,
-                    color: Color::from_rgb(0.176, 0.831, 0.749),
-                },
-            ]
-        } else if let Some(d) = primary_drive {
-            let used_f = (d.used_percent / 100.0).clamp(0.08, 0.94);
-            vec![
-                OverviewRing {
-                    fraction: used_f,
-                    start_turn: 0.0,
-                    color: t.accent_from,
-                },
-                OverviewRing {
-                    fraction: (1.0 - used_f).clamp(0.08, 0.92),
-                    start_turn: used_f + 0.03,
-                    color: t.accent_to,
-                },
-                OverviewRing {
-                    fraction: 0.48,
-                    start_turn: 0.25,
-                    color: cyan_graphic(t),
-                },
-            ]
-        } else {
-            vec![
-                OverviewRing {
-                    fraction: 0.68,
-                    start_turn: 0.0,
-                    color: t.accent_from,
-                },
-                OverviewRing {
-                    fraction: 0.44,
-                    start_turn: 0.35,
-                    color: t.accent_to,
-                },
-            ]
-        };
-
-        let (center_val, center_lbl, center_meta) = if total_reclaim > 0 {
-            (
-                format_bytes(total_reclaim),
-                l.t("CÓ THỂ DỌN", "RECLAIMABLE").to_string(),
-                primary_drive.map(|d| {
-                    format!(
-                        "{} {} {}",
-                        l.t("Nhấn quét", "Click to scan"),
-                        d.letter,
-                        crate::app::format_media_label(d.media_type)
-                    )
-                }),
-            )
-        } else if let Some(d) = primary_drive {
-            (
-                format_bytes(d.used_bytes),
-                format!("{} {}", d.letter, l.t("ĐÃ DÙNG", "USED")),
-                Some(format!(
-                    "{} {}",
-                    format_bytes(d.free_bytes),
-                    l.t("trống", "free")
-                )),
-            )
-        } else {
-            (
-                "0 B".to_string(),
-                l.t("SẴN SÀNG", "READY").to_string(),
-                None,
-            )
-        };
-
-        let sunburst_hero = canvas(OverviewSunburst {
-            rings,
-            center_value: center_val,
-            center_label: center_lbl,
-            center_meta,
-            theme: t,
-            on_press: primary_drive.map(|d| Message::StartScan(d.root_path.clone())),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        // Bottom 3 Inset Bento Sub-Tiles inside the Left Focal Hero Card
-        let hero_sub_tiles = row![
-            button(
-                column![
-                    text(l.t("Cache Dev", "Dev Caches"))
-                        .size(11.0)
-                        .font(INTER_MEDIUM)
-                        .color(t.text_secondary),
-                    text(format_bytes(dev_cache_bytes))
-                        .size(14.5)
-                        .font(MONO_MEDIUM)
-                        .color(t.ok_text),
-                ]
-                .spacing(4)
-            )
-            .width(Length::FillPortion(1))
-            .padding([10, 12])
-            .style(theme::bento_inset_btn_style(t, t.ok))
-            .on_press(Message::SetTab(NavTab::Dev)),
-            button(
-                column![
-                    text(l.t("Windows Temp", "Windows Temp"))
-                        .size(11.0)
-                        .font(INTER_MEDIUM)
-                        .color(t.text_secondary),
-                    text(format_bytes(win_bytes))
-                        .size(14.5)
-                        .font(MONO_MEDIUM)
-                        .color(cyan_text(t)),
-                ]
-                .spacing(4)
-            )
-            .width(Length::FillPortion(1))
-            .padding([10, 12])
-            .style(theme::bento_inset_btn_style(t, cyan_graphic(t)))
-            .on_press(Message::JumpQuickClean),
-            button(
-                column![
-                    text(l.t("Trình duyệt & GPU", "Browser & Shader"))
-                        .size(11.0)
-                        .font(INTER_MEDIUM)
-                        .color(t.text_secondary),
-                    text(format_bytes(gpu_bytes.saturating_add(browser_bytes)))
-                        .size(14.5)
-                        .font(MONO_MEDIUM)
-                        .color(t.accent_text),
-                ]
-                .spacing(4)
-            )
-            .width(Length::FillPortion(1))
-            .padding([10, 12])
-            .style(theme::bento_inset_btn_style(t, t.accent_from))
-            .on_press(Message::JumpQuickClean),
-        ]
-        .spacing(10);
-
-        let left_hero = container(
-            column![
-                row![
-                    column![
-                        text(l.t(
-                            "PHÂN TÍCH Ổ ĐĨA 1 GIÂY NTFS $MFT",
-                            "1-SECOND NTFS $MFT STORAGE INTELLIGENCE"
-                        ))
-                        .size(10.0)
-                        .font(MONO_MEDIUM)
-                        .color(t.text_muted),
-                        text(format!(
-                            "{} · {primary_drive_title}",
-                            l.t("Sunburst 120-Vạch", "120-Tick Radial Sunburst")
-                        ))
-                        .size(15.5)
-                        .font(DISPLAY_BOLD)
-                        .color(t.text_primary),
-                    ]
-                    .spacing(3),
-                    space::horizontal(),
-                    container(
-                        text(if total_cache_files > 0 {
-                            format!(
-                                "{} {}",
-                                format_count(total_cache_files),
-                                l.t("tệp cache", "cache files")
-                            )
-                        } else if app.elevation.is_elevated {
-                            "MFT 1s Ready".to_string()
-                        } else {
-                            format!("{} {}", app.drives.len(), l.t("ổ đĩa", "drives"))
-                        })
-                        .size(10.5)
-                        .font(MONO_MEDIUM)
-                        .color(t.accent_text)
-                    )
-                    .padding([4, 10])
-                    .style(theme::pill_badge_style(t, t.accent_from)),
-                ]
-                .align_y(Alignment::Center),
-                container(sunburst_hero)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                hero_sub_tiles,
-            ]
-            .spacing(12)
-            .height(Length::Fill),
-        )
-        .width(Length::FillPortion(11))
-        .height(Length::Fill)
-        .padding(18)
-        .style(theme::bento_hero_style(t));
-
-        // === RIGHT COLUMN: KPI BENTO ROW + SMART CLEAN CATEGORIES & DRIVES + SAFETY CTA ===
-        let reclaim_kpi = button(
-            column![
-                text(l.t("CÓ THỂ GIẢI PHÓNG", "RECLAIMABLE NOW"))
-                    .size(10.0)
-                    .font(MONO_MEDIUM)
-                    .color(t.text_muted),
-                text(format_bytes(total_reclaim))
-                    .size(24.0)
-                    .font(MONO_MEDIUM)
-                    .color(t.ok_text),
-                text(if app.cleaner_scanning {
-                    l.t("Đang quét cache an toàn...", "Scanning safe caches...")
-                        .to_string()
-                } else {
-                    format!(
-                        "{} {}",
-                        format_count(total_cache_files),
-                        l.t("tệp cache an toàn", "safe cache artifacts")
-                    )
-                })
-                .size(11.0)
-                .color(t.text_secondary),
-            ]
-            .spacing(5),
-        )
-        .width(Length::FillPortion(1))
-        .padding(15)
-        .style(theme::drive_card_btn_style(t))
-        .on_press(Message::JumpQuickClean);
-
-        let drive_health_kpi: Element<'_, Message> = if let Some(d) = primary_drive {
-            let free_pct = (100.0 - d.used_percent).clamp(0.0, 100.0);
-            let fill_p = (free_pct.round() as u16).clamp(3, 100);
-            let empty_p = 100u16.saturating_sub(fill_p).max(1);
-            let bar_from = if free_pct < 12.0 {
-                t.danger
-            } else {
-                t.accent_from
-            };
-            let bar_to = if free_pct < 12.0 {
-                t.warn
-            } else {
-                t.accent_to
-            };
-            let health_bar = container(
-                row![
-                    container(space::horizontal())
-                        .width(Length::FillPortion(fill_p))
-                        .height(Length::Fixed(5.5))
-                        .style(theme::bento_progress_fill_style(bar_from, bar_to)),
-                    space::horizontal().width(Length::FillPortion(empty_p)),
-                ]
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(5.5))
-            .style(theme::progress_track_style(t));
-
-            bento_tile(
-                t,
-                15,
-                column![
-                    row![
-                        text(l.t("SỨC KHỎE Ổ ĐĨA", "DRIVE HEALTH"))
-                            .size(10.0)
-                            .font(MONO_MEDIUM)
-                            .color(t.text_muted),
-                        space::horizontal(),
-                        text(format!("{} · {}", d.letter, format_bytes(d.free_bytes)))
-                            .size(10.5)
-                            .font(MONO_MEDIUM)
-                            .color(t.accent_text),
-                    ]
-                    .align_y(Alignment::Center),
-                    row![
-                        text(format!("{free_pct:.0}%"))
-                            .size(24.0)
-                            .font(MONO_MEDIUM)
-                            .color(t.text_primary),
-                        text(l.t("trống", "free"))
-                            .size(12.5)
-                            .font(INTER_MEDIUM)
-                            .color(t.text_secondary),
-                    ]
-                    .spacing(7)
-                    .align_y(Alignment::End),
-                    health_bar,
-                ]
-                .spacing(6),
-            )
-        } else {
-            bento_tile(
-                t,
-                15,
-                column![
-                    text(l.t("SỨC KHỎE Ổ ĐĨA", "DRIVE HEALTH"))
-                        .size(10.0)
-                        .font(MONO_MEDIUM)
-                        .color(t.text_muted),
-                    text(l.t("Đang quét...", "Probing..."))
-                        .size(18.0)
-                        .font(MONO_MEDIUM)
-                        .color(t.text_secondary),
-                ]
-                .spacing(5),
-            )
-        };
-
-        let kpi_row = row![
-            reclaim_kpi,
-            container(drive_health_kpi).width(Length::FillPortion(1)),
-        ]
-        .spacing(12);
-
-        // Middle Modular Bento Card: Smart Clean Categories (Recycle Safe) + 1-Click $MFT Drive Selector
-        let cat_max = dev_cache_bytes
-            .max(win_bytes)
-            .max(gpu_bytes)
-            .max(browser_bytes)
-            .max(1);
-
-        let category_row_tile = |title: String,
-                                 bytes: u64,
-                                 bar_from: Color,
-                                 bar_to: Color,
-                                 val_col: Color,
-                                 msg: Message|
-         -> Element<'_, Message> {
-            let ratio = (bytes as f64 / cat_max as f64).clamp(0.0, 1.0) as f32;
-            let fill_p = if bytes > 0 {
-                ((ratio * 1000.0).round() as u16).max(24)
-            } else {
-                0
-            };
-            let empty_p = 1000u16.saturating_sub(fill_p).max(1);
-            let bar = container(if fill_p > 0 {
-                row![
-                    container(space::horizontal())
-                        .width(Length::FillPortion(fill_p))
-                        .height(Length::Fixed(5.0))
-                        .style(theme::bento_progress_fill_style(bar_from, bar_to)),
-                    space::horizontal().width(Length::FillPortion(empty_p)),
-                ]
-                .width(Length::Fill)
-            } else {
-                row![space::horizontal().width(Length::Fill)]
-            })
-            .width(Length::Fill)
-            .height(Length::Fixed(5.0))
-            .style(theme::progress_track_style(t));
-
-            button(
-                column![
-                    row![
-                        text(title)
-                            .size(12.0)
-                            .font(INTER_SEMIBOLD)
-                            .color(t.text_primary),
-                        space::horizontal(),
-                        text(format_bytes(bytes))
-                            .size(12.0)
-                            .font(MONO_MEDIUM)
-                            .color(val_col),
-                    ]
-                    .align_y(Alignment::Center),
-                    bar,
-                ]
-                .spacing(7),
-            )
-            .width(Length::Fill)
-            .padding([10, 12])
-            .style(theme::bento_inset_btn_style(t, bar_from))
-            .on_press(msg)
-            .into()
-        };
-
-        let mut mid_col = Column::new().spacing(8).push(
-            row![
-                text(l.t(
-                    "DANH MỤC DỌN DẸP (RECYCLE SAFE)",
-                    "CLEANUP CATEGORIES (RECYCLE SAFE)"
-                ))
-                .size(10.0)
-                .font(MONO_MEDIUM)
-                .color(t.text_muted),
-                space::horizontal(),
-                button(
-                    row![
-                        icons::dedup(11.5, violet_text(t)),
-                        text(l.t("Radar Trùng Lặp", "Duplicate Radar"))
-                            .size(10.5)
-                            .font(INTER_MEDIUM),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center)
-                )
-                .padding([3, 9])
-                .style(theme::accent_soft_btn(t, violet_graphic(t), violet_text(t)))
-                .on_press(Message::SetTab(NavTab::Dedup)),
-            ]
-            .align_y(Alignment::Center),
-        );
-
-        mid_col = mid_col
-            .push(category_row_tile(
-                l.t(
-                    "Dev Hygiene (Rust / Cargo & Node Global Caches)",
-                    "Dev Hygiene (Rust / Cargo & Node Global Caches)",
-                )
-                .to_string(),
-                dev_cache_bytes,
-                t.accent_from,
-                t.accent_to,
-                t.ok_text,
-                Message::SetTab(NavTab::Dev),
-            ))
-            .push(category_row_tile(
-                l.t("Windows Temp & Update Cache", "Windows Temp & Update Cache").to_string(),
-                win_bytes,
-                t.accent_from,
-                cyan_graphic(t),
-                cyan_text(t),
-                Message::JumpQuickClean,
-            ))
-            .push(category_row_tile(
-                l.t("GPU DirectX / NVIDIA / AMD Shaders", "GPU DirectX / NVIDIA / AMD Shaders")
-                    .to_string(),
-                gpu_bytes,
-                cyan_graphic(t),
-                t.accent_to,
-                t.accent_text,
-                Message::JumpQuickClean,
-            ))
-            .push(category_row_tile(
-                l.t("Chromium & Edge Browser Caches", "Chromium & Edge Browser Caches").to_string(),
-                browser_bytes,
-                t.accent_from,
-                t.accent_to,
-                t.accent_text,
-                Message::JumpQuickClean,
-            ));
-
-        // 1-Click Storage Volumes Bento Strip inside the right card
-        mid_col = mid_col.push(
-            row![
-                text(l.t(
-                    "QUÉT PHÂN VÙNG 1 GIÂY ($MFT)",
-                    "1-SECOND STORAGE VOLUMES ($MFT)"
-                ))
-                .size(10.0)
-                .font(MONO_MEDIUM)
-                .color(t.text_muted),
-                space::horizontal(),
-                button(
-                    row![
-                        icons::folder(12.0, t.accent_text),
-                        text(l.t("Chọn thư mục...", "Custom Folder..."))
-                            .size(10.5)
-                            .font(INTER_MEDIUM),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center)
-                )
-                .padding([3, 9])
-                .style(theme::ghost_pill_btn(t))
-                .on_press(Message::PickScanFolder),
-            ]
-            .padding([6, 0])
-            .align_y(Alignment::Center),
-        );
-
-        if app.drives_loading && app.drives.is_empty() {
-            mid_col = mid_col.push(
-                text(l.t(
-                    "Đang nhận diện các phân vùng ổ đĩa...",
-                    "Detecting storage volumes...",
-                ))
-                .size(12.0)
-                .color(t.text_muted),
-            );
-        } else {
-            for chunk in app.drives.chunks(2) {
-                let mut r = row![].spacing(8);
-                for d in chunk {
-                    let pct = d.used_percent.clamp(0.0, 100.0);
-                    let fill_p = (pct as u16).max(3);
-                    let empty_p = 100u16.saturating_sub(fill_p).max(1);
-                    let bar_from = if pct > 88.0 {
-                        t.danger
-                    } else {
-                        t.accent_from
-                    };
-                    let bar_to = if pct > 88.0 { t.warn } else { cyan_graphic(t) };
-                    let pct_txt_col = if pct > 88.0 {
-                        t.danger_text
-                    } else {
-                        t.accent_text
-                    };
-                    let vol_card = button(
-                        column![
-                            row![
-                                icons::drive(14.0, cyan_graphic(t)),
-                                text(format!(
-                                    "{} {}",
-                                    d.letter,
-                                    if d.label.is_empty() {
-                                        "Local Disk"
-                                    } else {
-                                        &d.label
-                                    }
-                                ))
-                                .size(12.0)
-                                .font(INTER_SEMIBOLD)
-                                .color(t.text_primary),
-                                space::horizontal(),
-                                text(format!("{pct:.0}%"))
-                                    .size(11.0)
-                                    .font(MONO_MEDIUM)
-                                    .color(pct_txt_col),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                            container(
-                                row![
-                                    container(space::horizontal())
-                                        .width(Length::FillPortion(fill_p))
-                                        .height(Length::Fixed(4.0))
-                                        .style(theme::bento_progress_fill_style(bar_from, bar_to)),
-                                    space::horizontal().width(Length::FillPortion(empty_p)),
-                                ]
-                                .width(Length::Fill)
-                            )
-                            .width(Length::Fill)
-                            .height(Length::Fixed(4.0))
-                            .style(theme::progress_track_style(t)),
-                            row![
-                                text(format!(
-                                    "{} · {}",
-                                    d.file_system,
-                                    crate::app::format_media_label(d.media_type)
-                                ))
-                                .size(10.0)
-                                .font(MONO_MEDIUM)
-                                .color(t.text_muted),
-                                space::horizontal(),
-                                text(format!(
-                                    "{} {}",
-                                    format_bytes(d.free_bytes),
-                                    l.t("trống", "free")
-                                ))
-                                .size(10.5)
-                                .font(MONO_MEDIUM)
-                                .color(t.ok_text),
-                            ],
-                        ]
-                        .spacing(6),
-                    )
-                    .width(Length::FillPortion(1))
-                    .padding([10, 12])
-                    .style(theme::bento_inset_btn_style(t, t.accent_from))
-                    .on_press(Message::StartScan(d.root_path.clone()));
-
-                    r = r.push(vol_card);
-                }
-                mid_col = mid_col.push(r);
-            }
-        }
-
-        let categories_card = container(
-            scrollable(mid_col.padding([0, 4]))
-                .height(Length::Fill)
-                .style(theme::scrollable_style(t)),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(16)
-        .style(theme::card_style(t));
-
-        // Bottom Modular Safety Kernel + Smart Clean Action Bento Card
-        let mut action_btns = row![].spacing(8).align_y(Alignment::Center);
-        if let Some(d) = primary_drive {
-            action_btns = action_btns.push(
-                button(
-                    row![
-                        icons::zap(13.0, t.accent_text),
-                        text(format!("{} {}", l.t("Quét", "Scan"), d.letter))
-                            .size(11.5)
-                            .font(INTER_SEMIBOLD),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([9, 13])
-                .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
-                .on_press(Message::StartScan(d.root_path.clone())),
-            );
-        }
-        action_btns = action_btns.push(
-            button(
-                row![
-                    icons::sparkles(14.5, t.text_on_accent),
-                    text(if total_reclaim > 0 {
-                        format!(
-                            "{} {}",
-                            l.t("Dọn Thông Minh", "Smart Clean"),
-                            format_bytes(total_reclaim)
-                        )
-                    } else {
-                        l.t("Mở Dọn Rác", "Smart Clean").to_string()
-                    })
-                    .size(12.0)
-                    .font(INTER_BOLD),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([9, 18])
-            .style(theme::cta_btn(t))
-            .on_press(Message::JumpQuickClean),
-        );
-
-        let safety_cta_card = container(
-            row![
-                column![
-                    row![
-                        icons::shield(14.0, t.ok_text),
-                        text(l.t(
-                            "Lõi Bảo vệ Safety Kernel đang bật",
-                            "Immutable Safety Kernel Active"
-                        ))
-                        .size(12.5)
-                        .font(INTER_SEMIBOLD)
-                        .color(t.text_primary),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                    text(l.t(
-                        "System32, repo Git & tài liệu cá nhân được bảo vệ tuyệt đối",
-                        "System32, Git repos & user docs strictly whitelisted"
-                    ))
-                    .size(10.5)
-                    .color(t.text_secondary),
-                ]
-                .spacing(3)
-                .width(Length::Fill),
-                action_btns,
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([12, 16])
-        .style(theme::bento_safety_card_style(t));
-
-        let right_stack = column![kpi_row, categories_card, safety_cta_card]
-            .spacing(12)
-            .width(Length::FillPortion(10))
-            .height(Length::Fill);
-
-        row![left_hero, right_stack]
-            .spacing(14)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
     }
 }

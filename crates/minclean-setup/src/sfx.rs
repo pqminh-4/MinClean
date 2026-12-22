@@ -79,8 +79,8 @@ where
         fs::create_dir_all(parent).map_err(|e| format!("Cannot create target directory: {e}"))?;
     }
 
-    let out_file =
-        File::create(dest_path).map_err(|e| format!("Cannot write {}: {e}", dest_path.display()))?;
+    let out_file = File::create(dest_path)
+        .map_err(|e| format!("Cannot write {}: {e}", dest_path.display()))?;
     let mut writer = BufWriter::with_capacity(256 * 1024, out_file);
     let mut hasher = blake3::Hasher::new();
 

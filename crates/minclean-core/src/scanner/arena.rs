@@ -124,6 +124,10 @@ pub fn classify_name(name: &str, is_dir: bool) -> (FileCategory, bool) {
                 | ".ruff_cache"
                 | ".gradle"
                 | ".dart_tool"
+                | "obj"
+                | "bin"
+                | "cmake-build-debug"
+                | "cmake-build-release"
         );
         return (
             if is_dev {
@@ -141,16 +145,16 @@ pub fn classify_name(name: &str, is_dir: bool) -> (FileCategory, bool) {
     };
 
     let cat = match ext.to_ascii_lowercase().as_str() {
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt"
-        | "cs" | "cpp" | "cc" | "c" | "h" | "hpp" | "swift" | "rb" | "php" | "vue" | "svelte"
-        | "html" | "css" | "scss" | "json" | "toml" | "yaml" | "yml" | "xml" | "sql" | "sh"
-        | "ps1" | "bat" | "md" | "dart" | "zig" => FileCategory::Code,
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt" | "cs"
+        | "cpp" | "cc" | "c" | "h" | "hpp" | "swift" | "rb" | "php" | "vue" | "svelte" | "html"
+        | "css" | "scss" | "json" | "toml" | "yaml" | "yml" | "xml" | "sql" | "sh" | "ps1"
+        | "bat" | "md" | "dart" | "zig" => FileCategory::Code,
 
         "pdb" | "obj" | "o" | "rlib" | "rmeta" | "d" | "pyc" | "pyo" | "class" | "map"
         | "tsbuildinfo" | "cache" | "tmp" | "log" | "bak" | "dmp" => FileCategory::Build,
 
-        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "flv" | "m4v" | "mp3" | "wav"
-        | "flac" | "ogg" | "aac" | "m4a" | "opus" => FileCategory::Video,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "flv" | "m4v" | "mp3" | "wav" | "flac"
+        | "ogg" | "aac" | "m4a" | "opus" => FileCategory::Video,
 
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" | "tif" | "tiff"
         | "psd" | "ai" | "fig" | "blend" | "fbx" | "glb" | "gltf" | "raw" | "heic" | "avif" => {
@@ -160,8 +164,8 @@ pub fn classify_name(name: &str, is_dir: bool) -> (FileCategory, bool) {
         "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst" | "bz2" | "iso" | "img" | "vhd"
         | "vhdx" | "vmdk" | "qcow2" | "wim" | "esd" | "cab" => FileCategory::Archive,
 
-        "exe" | "dll" | "msi" | "msix" | "sys" | "so" | "dylib" | "pak" | "vpk" | "bin"
-        | "dat" | "appx" => FileCategory::Executable,
+        "exe" | "dll" | "msi" | "msix" | "sys" | "so" | "dylib" | "pak" | "vpk" | "bin" | "dat"
+        | "appx" => FileCategory::Executable,
 
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "csv" | "parquet"
         | "db" | "sqlite" | "sqlite3" | "epub" | "rtf" => FileCategory::Document,
@@ -191,7 +195,10 @@ pub struct FileArena {
 impl FileArena {
     pub fn with_capacity(root_path: String, scan_mode: ScanMode, est_nodes: usize) -> Self {
         let mut arena = Self {
-            root_path: root_path.replace('/', "\\").trim_end_matches('\\').to_string(),
+            root_path: root_path
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_string(),
             scan_mode,
             fallback_reason: None,
             elapsed_ms: 0,
@@ -255,7 +262,11 @@ impl FileArena {
 
         let is_dir = (flags & FLAG_DIR) != 0;
         let (cat, is_dev) = classify_name(name, is_dir);
-        let final_flags = if is_dev { flags | FLAG_DEV_ARTIFACT } else { flags };
+        let final_flags = if is_dev {
+            flags | FLAG_DEV_ARTIFACT
+        } else {
+            flags
+        };
 
         let prev_first = if (parent as usize) < self.nodes.len() {
             let p = &mut self.nodes[parent as usize];
@@ -337,7 +348,9 @@ impl FileArena {
         }
         let prefix = format!("{root_norm}\\");
         if cleaned.len() <= prefix.len()
-            || !cleaned[..prefix.len()].eq_ignore_ascii_case(&prefix)
+            || !cleaned
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
         {
             return None;
         }
@@ -447,8 +460,9 @@ impl FileArena {
             } else {
                 parent.logical_size = parent.logical_size.saturating_add(node.logical_size);
                 if (node.flags & FLAG_HARDLINK_DUP) == 0 {
-                    parent.allocated_size =
-                        parent.allocated_size.saturating_add(node.allocated_size);
+                    parent.allocated_size = parent
+                        .allocated_size
+                        .saturating_add(node.effective_size(false));
                 }
                 parent.desc_files = parent.desc_files.saturating_add(1);
             }
@@ -555,26 +569,31 @@ impl FileArena {
         }
 
         let target = self.nodes[node_id as usize];
-        let del_alloc = if target.is_dir() || (target.flags & FLAG_HARDLINK_DUP) == 0 {
+        let del_alloc = if target.is_dir() {
             target.allocated_size
+        } else if (target.flags & FLAG_HARDLINK_DUP) == 0 {
+            target.effective_size(false)
         } else {
             0
         };
         let del_logic = target.logical_size;
-        let del_files = if target.is_dir() { target.desc_files } else { 1 };
+        let del_files = if target.is_dir() {
+            target.desc_files
+        } else {
+            1
+        };
         let del_dirs = if target.is_dir() {
             target.desc_dirs + 1
         } else {
             0
         };
 
-        // Mark subtree deleted and update `category_bytes` accurately
+        // Mark subtree deleted, zero sizes so CSR re-sort sinks deleted items, and update `category_bytes`
         let mut stack = vec![node_id];
         while let Some(cur) = stack.pop() {
             if (cur as usize) >= self.nodes.len() || self.nodes[cur as usize].is_deleted() {
                 continue;
             }
-            self.nodes[cur as usize].flags |= FLAG_DELETED_IN_SESSION;
             let n = self.nodes[cur as usize];
             if n.is_dir() {
                 if let Some(&(start, cnt)) = self.child_ranges.get(cur as usize) {
@@ -589,6 +608,12 @@ impl FileArena {
                 self.category_bytes[cidx] =
                     self.category_bytes[cidx].saturating_sub(n.effective_size(false));
             }
+            let slot = &mut self.nodes[cur as usize];
+            slot.flags |= FLAG_DELETED_IN_SESSION;
+            slot.allocated_size = 0;
+            slot.logical_size = 0;
+            slot.desc_files = 0;
+            slot.desc_dirs = 0;
         }
 
         // Subtract up ancestor chain and re-sort each ancestor's children slice
@@ -626,6 +651,49 @@ impl FileArena {
         self.generation = self.generation.saturating_add(1);
         true
     }
+
+    /// Returns up to `limit` largest non-deleted files inside `scope_root` (in-RAM, no disk I/O).
+    pub fn top_largest_files(&self, scope_root: u32, use_logical: bool, limit: usize) -> Vec<u32> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        if limit == 0 || (scope_root as usize) >= self.nodes.len() {
+            return Vec::new();
+        }
+        let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::with_capacity(limit + 1);
+        let mut stack = vec![scope_root];
+
+        while let Some(cur) = stack.pop() {
+            let Some(n) = self.nodes.get(cur as usize) else {
+                continue;
+            };
+            if n.is_deleted() {
+                continue;
+            }
+            if n.is_dir() {
+                for &cid in self.children_of(cur) {
+                    stack.push(cid);
+                }
+            } else if use_logical || (n.flags & FLAG_HARDLINK_DUP) == 0 {
+                let sz = n.effective_size(use_logical);
+                if sz == 0 {
+                    continue;
+                }
+                if heap.len() < limit {
+                    heap.push(Reverse((sz, cur)));
+                } else if let Some(&Reverse((min_sz, _))) = heap.peek() {
+                    if sz > min_sz {
+                        heap.pop();
+                        heap.push(Reverse((sz, cur)));
+                    }
+                }
+            }
+        }
+
+        let mut items: Vec<(u64, u32)> = heap.into_iter().map(|Reverse(x)| x).collect();
+        items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        items.into_iter().map(|(_, id)| id).collect()
+    }
 }
 
 #[cfg(test)]
@@ -638,7 +706,15 @@ mod tests {
         let dir_a = arena.add_node(0, "Projects", FLAG_DIR, 0, 0, 100, 1);
         let dir_b = arena.add_node(dir_a, "Node_Modules", FLAG_DIR, 0, 0, 200, 1);
         arena.add_node(dir_b, "big.js", 0, 5000, 8192, 250, 1);
-        arena.add_node(dir_b, "dup_hardlink.js", FLAG_HARDLINK_DUP, 5000, 8192, 250, 2);
+        arena.add_node(
+            dir_b,
+            "dup_hardlink.js",
+            FLAG_HARDLINK_DUP,
+            5000,
+            8192,
+            250,
+            2,
+        );
         arena.add_node(0, "video.mp4", 0, 1_000_000, 1_003_520, 300, 1);
 
         arena.finalize(12);
@@ -667,7 +743,10 @@ mod tests {
         arena.finalize(5);
 
         assert_eq!(arena.children_of(0)[0], d_big);
-        assert_eq!(arena.category_bytes[FileCategory::Video as usize], 10_000_000);
+        assert_eq!(
+            arena.category_bytes[FileCategory::Video as usize],
+            10_000_000
+        );
 
         let gen_before = arena.generation;
         assert!(arena.mark_deleted(f_vid));
@@ -689,8 +768,41 @@ mod tests {
         arena.finalize(2);
 
         assert_eq!(arena.nodes[sparse_id as usize].effective_size(false), 0);
-        assert_eq!(arena.nodes[sparse_id as usize].effective_size(true), 500_000_000_000);
+        assert_eq!(
+            arena.nodes[sparse_id as usize].effective_size(true),
+            500_000_000_000
+        );
         assert_eq!(arena.category_bytes[FileCategory::Archive as usize], 0);
         assert_eq!(arena.children_of(0)[0], real_id);
+    }
+
+    #[test]
+    fn resident_rollup_utf8_find_and_top_largest_files() {
+        let mut arena = FileArena::with_capacity("D:\\".into(), ScanMode::NtfsMft, 16);
+        let vn_dir = arena.add_node(0, "Tài Liệu Dự Án", FLAG_DIR, 0, 0, 100, 1);
+        // Tiny resident NTFS file (<4KB) has allocated_size = 0, logical_size = 512
+        let tiny_id = arena.add_node(vn_dir, "ghi_chú.txt", 0, 512, 0, 100, 1);
+        let huge_id = arena.add_node(vn_dir, "backup.iso", 0, 9_000_000, 9_000_000, 200, 1);
+        let mid_id = arena.add_node(0, "video.mp4", 0, 4_000_000, 4_000_000, 150, 1);
+        arena.finalize(3);
+
+        // Resident file size must roll up cleanly into parent allocated_size
+        assert_eq!(arena.nodes[tiny_id as usize].effective_size(false), 512);
+        assert_eq!(arena.nodes[vn_dir as usize].allocated_size, 9_000_512);
+
+        // UTF-8 safe case-insensitive lookup must not panic on multibyte chars
+        assert_eq!(
+            arena.find_node_by_path("D:\\Tài Liệu Dự Án\\ghi_chú.txt"),
+            Some(tiny_id)
+        );
+        assert_eq!(arena.find_node_by_path("D:\\không_tồn_tại"), None);
+
+        // top_largest_files returns descending non-deleted files only
+        let top = arena.top_largest_files(0, false, 2);
+        assert_eq!(top, vec![huge_id, mid_id]);
+
+        arena.mark_deleted(huge_id);
+        let top_after = arena.top_largest_files(0, false, 5);
+        assert_eq!(top_after, vec![mid_id, tiny_id]);
     }
 }

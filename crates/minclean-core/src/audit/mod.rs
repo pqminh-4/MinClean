@@ -40,6 +40,29 @@ fn audit_log_path() -> PathBuf {
     app_data_dir().join("audit.jsonl")
 }
 
+const MAX_AUDIT_LINES: usize = 2_000;
+const ROTATE_TRIGGER_LINES: usize = 2_500;
+
+fn rotate_audit_log_if_needed(path: &PathBuf) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() <= ROTATE_TRIGGER_LINES {
+        return;
+    }
+    let keep = &lines[lines.len() - MAX_AUDIT_LINES..];
+    let tmp = path.with_extension("jsonl.tmp");
+    if let Ok(mut f) = fs::File::create(&tmp) {
+        for line in keep {
+            let _ = writeln!(f, "{line}");
+        }
+        let _ = f.flush();
+        drop(f);
+        let _ = fs::rename(&tmp, path);
+    }
+}
+
 pub fn record_audit(
     module: &str,
     action: &str,
@@ -62,21 +85,19 @@ pub fn record_audit(
         backup_path,
     };
 
-    let _guard = AUDIT_LOCK.lock();
+    let _guard = AUDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = audit_log_path();
     if let Ok(line) = serde_json::to_string(&entry) {
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(audit_log_path())
-        {
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
             let _ = writeln!(file, "{line}");
         }
     }
+    rotate_audit_log_if_needed(&path);
     entry
 }
 
 pub fn read_audit_history() -> Vec<AuditEntry> {
-    let _guard = AUDIT_LOCK.lock();
+    let _guard = AUDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = audit_log_path();
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
@@ -92,7 +113,7 @@ pub fn read_audit_history() -> Vec<AuditEntry> {
 }
 
 pub fn clear_audit_history() -> Result<(), String> {
-    let _guard = AUDIT_LOCK.lock();
+    let _guard = AUDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = audit_log_path();
     if path.exists() {
         fs::remove_file(path).map_err(|e| format!("Failed to clear audit log: {e}"))?;

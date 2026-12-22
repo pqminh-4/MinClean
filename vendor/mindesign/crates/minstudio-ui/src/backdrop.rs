@@ -67,12 +67,26 @@ impl BackdropStatus {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Disabled => "Opaque Mode",
-            Self::AcrylicActive => "Win11 Acrylic ON",
-            Self::ClearGlassActive => "Clear Glass 0-Blur",
-            Self::MicaFallback => "Win11 Mica Fallback",
-            Self::OpaqueFallback => "Safe Opaque Fallback",
+        self.label_localized(false)
+    }
+
+    pub const fn label_localized(self, is_vi: bool) -> &'static str {
+        if is_vi {
+            match self {
+                Self::Disabled => "Chế độ nền đục",
+                Self::AcrylicActive => "Kính mờ Acrylic BẬT",
+                Self::ClearGlassActive => "Xuyên rõ 0-Blur",
+                Self::MicaFallback => "Win11 Mica dự phòng",
+                Self::OpaqueFallback => "Nền đục an toàn",
+            }
+        } else {
+            match self {
+                Self::Disabled => "Opaque Mode",
+                Self::AcrylicActive => "Acrylic Glass ON",
+                Self::ClearGlassActive => "Clear Glass 0-Blur",
+                Self::MicaFallback => "Win11 Mica Fallback",
+                Self::OpaqueFallback => "Safe Opaque Fallback",
+            }
         }
     }
 }
@@ -112,6 +126,144 @@ pub fn apply_window_backdrop_with_blur<M: Send + 'static>(
 }
 
 #[cfg(target_os = "windows")]
+const MINSTUDIO_FRAMELESS_SUBCLASS_ID: usize = 0x4D53_5549; // "MSUI"
+
+/// Win32 window subclass proc that permanently strips `WS_SYSMENU` from `GWL_STYLE`
+/// before Windows applies any style update (`WM_STYLECHANGING`).
+///
+/// `winit 0.30`'s `WindowFlags::apply_diff` unconditionally reconstructs `GWL_STYLE`
+/// with `WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU` on maximize, restore,
+/// minimize, Aero Snap, or flag changes. Without this guard, `WS_SYSMENU` comes back
+/// the instant the user maximizes the window and Windows 11 DWM permanently paints
+/// ghost native caption buttons (`_ [] x`) over our custom VisionOS titlebar.
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn frameless_style_guard_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_SYSMENU,
+    };
+
+    if msg == WM_STYLECHANGING && (wparam as i32) == GWL_STYLE && lparam != 0 {
+        let ss = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+        ss.styleNew &= !WS_SYSMENU;
+    } else if msg == WM_NCDESTROY {
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(frameless_style_guard_proc), uid_subclass);
+        }
+    }
+
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn set_frameless_sysmenu_guard(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    strip_sysmenu: bool,
+) {
+    use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_SYSMENU,
+    };
+
+    unsafe {
+        if strip_sysmenu {
+            let _ = SetWindowSubclass(
+                hwnd,
+                Some(frameless_style_guard_proc),
+                MINSTUDIO_FRAMELESS_SUBCLASS_ID,
+                0,
+            );
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            if (style & (WS_SYSMENU as isize)) != 0 {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_SYSMENU as isize));
+                let _ = SetWindowPos(
+                    hwnd,
+                    core::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        } else {
+            let _ = RemoveWindowSubclass(
+                hwnd,
+                Some(frameless_style_guard_proc),
+                MINSTUDIO_FRAMELESS_SUBCLASS_ID,
+            );
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            if (style & (WS_SYSMENU as isize)) == 0 {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style | (WS_SYSMENU as isize));
+                let _ = SetWindowPos(
+                    hwnd,
+                    core::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn reset_all_dwm_backdrops(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    build: u32,
+    is_dark: bool,
+) {
+    use core::ffi::c_void;
+    use windows_sys::Win32::Foundation::BOOL;
+    use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    use windows_sys::Win32::UI::Controls::MARGINS;
+
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMWA_MICA_EFFECT_21H2: u32 = 1029;
+    const DWMSBT_NONE: i32 = 1;
+
+    unsafe {
+        if build >= 22621 {
+            let none = DWMSBT_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &none as *const i32 as *const c_void,
+                core::mem::size_of::<i32>() as u32,
+            );
+        }
+        if (22000..22621).contains(&build) {
+            let disable: BOOL = 0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_MICA_EFFECT_21H2,
+                &disable as *const BOOL as *const c_void,
+                core::mem::size_of::<BOOL>() as u32,
+            );
+        }
+        let _ = apply_win10_accent(hwnd, false, is_dark);
+        let zero_margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+        set_frameless_sysmenu_guard(hwnd, false);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn apply_to_native_window(
     win: &dyn iced::window::Window,
     mode: ThemeMode,
@@ -126,13 +278,11 @@ fn apply_to_native_window(
     };
     use windows_sys::Win32::UI::Controls::MARGINS;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_SYSMENU,
+        GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_NOREDIRECTIONBITMAP,
     };
 
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMWA_MICA_EFFECT_21H2: u32 = 1029;
-    const DWMSBT_NONE: i32 = 1;
     const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 
     let hwnd: HWND = match win.window_handle() {
@@ -147,22 +297,6 @@ fn apply_to_native_window(
     let is_dark = mode.is_dark();
 
     unsafe {
-        // 0. Strip WS_SYSMENU on frameless windows so DwmExtendFrameIntoClientArea(-1)
-        // never draws ghost native caption buttons (`_ [] x`) over our VisionOS topbar.
-        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        if (style & (WS_SYSMENU as isize)) != 0 {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_SYSMENU as isize));
-            let _ = SetWindowPos(
-                hwnd,
-                core::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-
         // 1. Immersive Dark Mode polarity (Win10 19041+ / Win11)
         if build >= 19041 {
             let dark_val: BOOL = if is_dark { 1 } else { 0 };
@@ -185,76 +319,34 @@ fn apply_to_native_window(
             );
         }
 
-        // 3. Opaque modes disable OS backdrop cleanly
+        // 3. Opaque modes disable every OS backdrop & restore WS_SYSMENU cleanly
         if !mode.is_translucent() {
-            if build >= 22621 {
-                let none = DWMSBT_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    &none as *const i32 as *const c_void,
-                    core::mem::size_of::<i32>() as u32,
-                );
-            } else {
-                let _ = apply_win10_accent(hwnd, false, is_dark);
-            }
-            let zero_margins = MARGINS {
-                cxLeftWidth: 0,
-                cxRightWidth: 0,
-                cyTopHeight: 0,
-                cyBottomHeight: 0,
-            };
-            let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+            reset_all_dwm_backdrops(hwnd, build, is_dark);
             return BackdropStatus::Disabled;
         }
 
         // 4. Respect Windows Settings -> Transparency Effects
         if !is_windows_transparency_enabled() {
-            if build >= 22621 {
-                let none = DWMSBT_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    &none as *const i32 as *const c_void,
-                    core::mem::size_of::<i32>() as u32,
-                );
-            } else {
-                let _ = apply_win10_accent(hwnd, false, is_dark);
-            }
-            let zero_margins = MARGINS {
-                cxLeftWidth: 0,
-                cxRightWidth: 0,
-                cyTopHeight: 0,
-                cyBottomHeight: 0,
-            };
-            let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+            reset_all_dwm_backdrops(hwnd, build, is_dark);
             return BackdropStatus::OpaqueFallback;
         }
 
-        // 5b. Crystal Clear 0-Blur Glass mode: disable DWM acrylic blur while keeping per-pixel alpha compositing
+        let has_dcomp_surface =
+            (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & (WS_EX_NOREDIRECTIONBITMAP as isize)) != 0;
+
+        // 5b. Crystal Clear 0-Blur Glass mode: requires DirectComposition per-pixel alpha surface
         if blur_mode == BackdropBlurMode::ClearGlass {
-            if build >= 22621 {
-                let none = DWMSBT_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    &none as *const i32 as *const c_void,
-                    core::mem::size_of::<i32>() as u32,
-                );
+            reset_all_dwm_backdrops(hwnd, build, is_dark);
+            return if has_dcomp_surface {
+                BackdropStatus::ClearGlassActive
             } else {
-                let _ = apply_win10_accent(hwnd, false, is_dark);
-            }
-            let margins = MARGINS {
-                cxLeftWidth: 0,
-                cxRightWidth: 0,
-                cyTopHeight: 0,
-                cyBottomHeight: 0,
+                BackdropStatus::OpaqueFallback
             };
-            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-            return BackdropStatus::ClearGlassActive;
         }
 
-        // 5. Extend DWM glass sheet across entire frameless client area for hardware Acrylic
+        // 5. Strip WS_SYSMENU ONLY while DWM glass sheet (-1 margins) is extended on frameless windows
+        // so DWM never paints ghost `_ [] x` buttons on maximize/restore/Aero Snap.
+        set_frameless_sysmenu_guard(hwnd, true);
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -277,8 +369,8 @@ fn apply_to_native_window(
             }
         }
 
-        // 7. Windows 10 / Win11 21H2 fallback
-        if apply_win10_accent(hwnd, true, is_dark) {
+        // 7. Windows 10 / Win11 21H2 fallback (avoid conflicting with WS_EX_NOREDIRECTIONBITMAP on Win10)
+        if (!has_dcomp_surface || build >= 22000) && apply_win10_accent(hwnd, true, is_dark) {
             return BackdropStatus::AcrylicActive;
         }
 
@@ -295,6 +387,9 @@ fn apply_to_native_window(
                 return BackdropStatus::MicaFallback;
             }
         }
+
+        // All DWM glass APIs declined -> clean up extended margins and subclass guard!
+        reset_all_dwm_backdrops(hwnd, build, is_dark);
     }
 
     BackdropStatus::OpaqueFallback
@@ -360,7 +455,11 @@ unsafe fn apply_win10_accent(
     let set_wca: SetWcaFn = unsafe { core::mem::transmute(proc_fn) };
 
     // Lighter 0xAABBGGRR tint so desktop/apps behind shine clearly
-    let gradient_color = if is_dark { 0x36_1E_12_0E } else { 0x4E_FF_F8_F4 };
+    let gradient_color = if is_dark {
+        0x36_1E_12_0E
+    } else {
+        0x4E_FF_F8_F4
+    };
     let mut policy = AccentPolicy {
         accent_state: if enable { 4 } else { 0 },
         accent_flags: if enable { 2 } else { 0 },
@@ -410,7 +509,10 @@ fn windows_build_number() -> u32 {
         }
         let chars = (byte_len as usize) / 2;
         let s = String::from_utf16_lossy(&buf[..chars]);
-        s.trim_matches(char::from(0)).trim().parse::<u32>().unwrap_or(0)
+        s.trim_matches(char::from(0))
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(0)
     }
 }
 
@@ -420,10 +522,9 @@ fn is_windows_transparency_enabled() -> bool {
         HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
 
-    let subkey: Vec<u16> =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
-            .encode_utf16()
-            .collect();
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
     let value_name: Vec<u16> = "EnableTransparency\0".encode_utf16().collect();
 
     unsafe {
@@ -472,5 +573,31 @@ mod tests {
             window_clear_color(t_vis, BackdropStatus::OpaqueFallback),
             t_vis.canvas
         );
+    }
+
+    #[test]
+    fn backdrop_blur_toggle_and_localized_labels() {
+        assert_eq!(
+            BackdropBlurMode::Win11Acrylic.toggle(),
+            BackdropBlurMode::ClearGlass
+        );
+        assert_eq!(
+            BackdropBlurMode::ClearGlass.toggle(),
+            BackdropBlurMode::Win11Acrylic
+        );
+        assert_eq!(
+            BackdropStatus::ClearGlassActive.label_localized(true),
+            "Xuyên rõ 0-Blur"
+        );
+        assert_eq!(
+            BackdropStatus::ClearGlassActive.label_localized(false),
+            "Clear Glass 0-Blur"
+        );
+        assert_eq!(
+            BackdropStatus::OpaqueFallback.label_localized(true),
+            "Nền đục an toàn"
+        );
+        assert!(BackdropStatus::AcrylicActive.is_translucent_active());
+        assert!(!BackdropStatus::OpaqueFallback.is_translucent_active());
     }
 }

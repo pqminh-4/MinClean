@@ -40,7 +40,10 @@ fn main() {
             let opts = InstallOptions {
                 scope,
                 install_dir: install_dir.clone(),
-                desktop_shortcut: existing.as_ref().map(|e| e.desktop_shortcut).unwrap_or(true),
+                desktop_shortcut: existing
+                    .as_ref()
+                    .map(|e| e.desktop_shortcut)
+                    .unwrap_or(true),
                 start_menu_shortcut: existing
                     .as_ref()
                     .map(|e| e.start_menu_shortcut)
@@ -115,7 +118,7 @@ fn main() {
             ui::window::launch_installer_window(self_exe, trailer, state, auto_start);
         }
         CliAction::UninstallSilent { purge_data } => {
-            let existing = win32_ops::detect_existing_install(None);
+            let existing = win32_ops::detect_existing_install_for_uninstaller();
             let scope = existing
                 .as_ref()
                 .map(|e| e.scope)
@@ -125,14 +128,19 @@ fn main() {
                 .map(|e| e.install_dir.clone())
                 .unwrap_or_else(|| scope.default_install_dir());
 
-            let _ = win32_ops::spawn_self_deleting_uninstall_worker(
+            match win32_ops::spawn_self_deleting_uninstall_worker(
                 &install_dir,
                 scope,
                 purge_data,
                 true,
                 default_lang,
-            );
-            std::process::exit(0);
+            ) {
+                Ok(mut child) => {
+                    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+                    std::process::exit(code);
+                }
+                Err(_) => std::process::exit(1),
+            }
         }
         CliAction::UninstallWorker {
             install_dir,
@@ -142,7 +150,9 @@ fn main() {
             lang,
         } => {
             if silent {
-                match win32_ops::execute_uninstall_worker(&install_dir, scope, purge_data) {
+                let res = win32_ops::execute_uninstall_worker(&install_dir, scope, purge_data);
+                win32_ops::schedule_temp_self_delete();
+                match res {
                     Ok(()) => std::process::exit(0),
                     Err(_) => std::process::exit(1),
                 }
@@ -167,7 +177,7 @@ fn main() {
             purge_data,
             lang_override,
         } => {
-            let existing = win32_ops::detect_existing_install(None);
+            let existing = win32_ops::detect_existing_install_for_uninstaller();
             let scope = existing
                 .as_ref()
                 .map(|e| e.scope)

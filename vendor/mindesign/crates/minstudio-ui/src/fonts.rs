@@ -23,6 +23,19 @@ pub const JETBRAINS_MONO_MEDIUM: &[u8] =
 pub const JETBRAINS_MONO_BOLD: &[u8] =
     include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf");
 
+/// Compact set of fonts actively used by MinDesign v3 UI apps (saves ~813 KB in app binaries
+/// compared to [`ALL_FONT_BYTES`] while covering Display SemiBold/Bold, UI Regular/Medium/SemiBold/Bold,
+/// and Mono Medium).
+pub const CORE_FONT_BYTES: &[&[u8]] = &[
+    BE_VIETNAM_PRO_SEMIBOLD,
+    BE_VIETNAM_PRO_BOLD,
+    INTER_REGULAR,
+    INTER_MEDIUM,
+    INTER_SEMIBOLD,
+    INTER_BOLD,
+    JETBRAINS_MONO_MEDIUM,
+];
+
 pub const ALL_FONT_BYTES: &[&[u8]] = &[
     BE_VIETNAM_PRO_REGULAR,
     BE_VIETNAM_PRO_MEDIUM,
@@ -68,6 +81,13 @@ pub const UI_MEDIUM: Font = Font {
 pub const UI_SEMIBOLD: Font = Font {
     family: Family::Name("Inter"),
     weight: Weight::Semibold,
+    stretch: Stretch::Normal,
+    style: Style::Normal,
+};
+
+pub const UI_BOLD: Font = Font {
+    family: Family::Name("Inter"),
+    weight: Weight::Bold,
     stretch: Stretch::Normal,
     style: Style::Normal,
 };

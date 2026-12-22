@@ -1,0 +1,78 @@
+name: CI — Lint, Test & Smoke Check
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+jobs:
+  windows-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable with rustfmt & clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Strict Clippy (workspace + vendored MinDesign UI)
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy -p minstudio-tokens -p minstudio-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run full test suite (workspace + vendored MinDesign UI)
+        shell: pwsh
+        run: |
+          cargo test --workspace -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p minstudio-tokens -p minstudio-ui -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Release build & SFX Pack (preset 9) + Sign/Verify Smoke Test
+        shell: pwsh
+        run: |
+          cargo build --release -p minclean-native -p minclean-setup -p minclean-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $outDir = "target\ci_smoke"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $sfx = Join-Path $outDir "MinClean_${ver}_Native_x64-setup.exe"
+
+          & "target\release\minclean-release.exe" pack `
+            --version "$ver" `
+            --stub "target\release\minclean-setup.exe" `
+            --payload "target\release\MinClean.exe" `
+            --out "$sfx" `
+            --preset 9
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $keyOut = & "target\release\minclean-release.exe" keygen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pubHex = (($keyOut | Where-Object { $_ -like "PUBLIC_KEY_HEX=*" }) -replace '^PUBLIC_KEY_HEX=', '').Trim()
+          $privB64 = (($keyOut | Where-Object { $_ -like "MINCLEAN_SIGNING_KEY=*" }) -replace '^MINCLEAN_SIGNING_KEY=', '').Trim()
+          $env:MINCLEAN_SIGNING_KEY = $privB64
+
+          & "target\release\minclean-release.exe" sign `
+            --version "$ver" `
+            --installer "$sfx" `
+            --portable "target\release\MinClean.exe" `
+            --out-dir "$outDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & "target\release\minclean-release.exe" verify `
+            --manifest (Join-Path $outDir "latest.json") `
+            --signature (Join-Path $outDir "latest.json.sig") `
+            --pubkey "$pubHex"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

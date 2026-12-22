@@ -1,5 +1,5 @@
 use crate::app::{Message, MinCleanApp};
-use crate::i18n::{format_bytes, Lang};
+use crate::i18n::{format_bytes, format_rfc3339_local, Lang};
 use crate::icons;
 use crate::theme::{self, DISPLAY_BOLD, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use iced::border;
@@ -15,11 +15,11 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     let t = app.current_theme();
 
     let mode_label = if info.install_kind.is_all_users() {
-        "Silent Setup (All Users)"
+        l.t("Cập nhật im lặng (All Users)", "Silent Setup (All Users)")
     } else if info.install_kind.is_nsis() {
-        "Silent Setup Update"
+        l.t("Cập nhật im lặng (Setup)", "Silent Setup Update")
     } else {
-        "Portable Atomic Swap"
+        l.t("Cập nhật nguyên tử Portable", "Portable Atomic Swap")
     };
 
     let notes = match l {
@@ -34,6 +34,45 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         }
     };
 
+    let mut version_badges = row![
+        container(
+            text(format!("v{}", info.current_version))
+                .size(10.5)
+                .font(MONO_MEDIUM)
+                .color(t.text_secondary)
+        )
+        .padding([2, 8])
+        .style(theme::pill_badge_style(t, t.text_muted)),
+        text("→").size(12).color(t.accent_text),
+        container(
+            text(format!("v{}", info.version))
+                .size(11)
+                .font(MONO_MEDIUM)
+                .color(t.ok_text)
+        )
+        .padding([2, 9])
+        .style(theme::pill_badge_style(t, t.ok)),
+        container(
+            text(mode_label)
+                .size(10)
+                .font(MONO_MEDIUM)
+                .color(t.accent_text)
+        )
+        .padding([2, 8])
+        .style(theme::pill_badge_style(t, t.accent_from)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if !info.published_at.trim().is_empty() {
+        version_badges = version_badges.push(
+            text(format_rfc3339_local(&info.published_at))
+                .size(10.0)
+                .font(MONO_MEDIUM)
+                .color(t.text_muted),
+        );
+    }
+
     let header = row![
         icons::brand_orb(34.0),
         column![
@@ -41,35 +80,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 .size(16)
                 .font(DISPLAY_BOLD)
                 .color(t.text_primary),
-            row![
-                container(
-                    text(format!("v{}", info.current_version))
-                        .size(10.5)
-                        .font(MONO_MEDIUM)
-                        .color(t.text_secondary)
-                )
-                .padding([2, 8])
-                .style(theme::pill_badge_style(t, t.text_muted)),
-                text("→").size(12).color(t.accent_text),
-                container(
-                    text(format!("v{}", info.version))
-                        .size(11)
-                        .font(MONO_MEDIUM)
-                        .color(t.ok_text)
-                )
-                .padding([2, 9])
-                .style(theme::pill_badge_style(t, t.ok)),
-                container(
-                    text(mode_label)
-                        .size(10)
-                        .font(MONO_MEDIUM)
-                        .color(t.accent_text)
-                )
-                .padding([2, 8])
-                .style(theme::pill_badge_style(t, t.accent_from)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            version_badges,
         ]
         .spacing(5)
         .width(Length::Fill),

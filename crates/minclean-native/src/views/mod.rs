@@ -1,7 +1,9 @@
 pub mod analyzer;
 pub mod cleaner;
+pub mod components;
 pub mod dedup;
 pub mod dev_hygiene;
+pub mod home;
 pub mod settings;
 pub mod uninstaller;
 pub mod update_modal;

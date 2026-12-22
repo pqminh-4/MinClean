@@ -14,14 +14,7 @@ minclean-core = { path = "../minclean-core" }
 minstudio-ui = { path = "../../vendor/mindesign/crates/minstudio-ui" }
 png = "0.17"
 rfd = "0.15"
-tokio = { version = "1", features = ["sync", "rt-multi-thread", "time"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Dwm",
-    "Win32_UI_WindowsAndMessaging",
-] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

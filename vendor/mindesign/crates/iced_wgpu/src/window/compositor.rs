@@ -77,10 +77,14 @@ impl Compositor {
                 backend_options: backend_options.clone(),
                 ..wgpu::InstanceDescriptor::default()
             });
-            if probe.enumerate_adapters(wgpu::Backends::DX12).is_empty() {
-                settings.backends
-            } else {
+            let has_hw_dx12 = probe
+                .enumerate_adapters(wgpu::Backends::DX12)
+                .into_iter()
+                .any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu);
+            if has_hw_dx12 {
                 wgpu::Backends::DX12
+            } else {
+                settings.backends
             }
         } else {
             settings.backends
@@ -108,7 +112,7 @@ impl Compositor {
         #[cfg(not(target_arch = "wasm32"))]
         if log::max_level() >= log::LevelFilter::Info {
             let available_adapters: Vec<_> = instance
-                .enumerate_adapters(settings.backends)
+                .enumerate_adapters(effective_backends)
                 .iter()
                 .map(wgpu::Adapter::get_info)
                 .collect();

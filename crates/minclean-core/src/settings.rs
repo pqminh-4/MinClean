@@ -24,6 +24,8 @@ pub struct AppSettings {
     #[serde(default = "default_dev_permanent")]
     pub dev_permanent: bool,
     #[serde(default)]
+    pub dedup_permanent: bool,
+    #[serde(default)]
     pub custom_exclusions: Vec<String>,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
@@ -90,6 +92,7 @@ impl Default for AppSettings {
             use_logical: false,
             cleaner_permanent: false,
             dev_permanent: default_dev_permanent(),
+            dedup_permanent: false,
             custom_exclusions: Vec::new(),
             auto_check_updates: default_auto_check_updates(),
             last_update_check_ts: 0,
@@ -108,10 +111,18 @@ pub fn settings_file_path() -> PathBuf {
 }
 
 pub fn load_settings_from(path: &Path) -> AppSettings {
-    let settings = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .unwrap_or_default();
+    let settings = match fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<AppSettings>(&raw) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                // Preserve corrupted settings file before defaults are written back
+                let backup = path.with_extension("json.corrupt.bak");
+                let _ = fs::copy(path, &backup);
+                AppSettings::default()
+            }
+        },
+        Err(_) => AppSettings::default(),
+    };
     safety::set_custom_exclusions(&settings.custom_exclusions);
     settings
 }
@@ -157,6 +168,7 @@ mod tests {
             use_logical: true,
             cleaner_permanent: true,
             dev_permanent: false,
+            dedup_permanent: true,
             custom_exclusions: vec!["D:\\Vault".into()],
             auto_check_updates: false,
             last_update_check_ts: 1_750_000_000,

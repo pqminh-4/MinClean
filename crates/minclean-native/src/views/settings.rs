@@ -1,5 +1,7 @@
 use crate::app::{Message, MinCleanApp};
-use crate::i18n::{format_bytes, format_rfc3339_local, Lang};
+use crate::i18n::{
+    format_bytes, format_rfc3339_local, localized_audit_action, localized_protected_rules, Lang,
+};
 use crate::icons;
 use crate::theme::{
     self, bento_tile, violet_graphic, violet_text, DISPLAY_BOLD, INTER_BOLD, INTER_MEDIUM,
@@ -8,7 +10,7 @@ use crate::theme::{
 use iced::widget::{button, column, container, row, scrollable, slider, space, text, Column};
 use iced::{Alignment, Element, Length};
 use minstudio_ui::theme::glass_slider_style;
-use minstudio_ui::{BackdropBlurMode, GlassSettings, StudioTheme, ThemeMode};
+use minstudio_ui::{BackdropBlurMode, BackdropStatus, GlassSettings, StudioTheme, ThemeMode};
 
 /// Shared live Glass Clarity & Menu Frost control suite used inside `views/settings.rs`.
 pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, Message> {
@@ -21,12 +23,18 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
     let balanced_preset = GlassSettings::balanced();
     let frosted_preset = GlassSettings::frosted();
 
-    let is_clear = (app.glass.backdrop_frost - clear_preset.backdrop_frost).abs() < 0.03
-        && app.glass.blur_mode == clear_preset.blur_mode;
-    let is_balanced = (app.glass.backdrop_frost - balanced_preset.backdrop_frost).abs() < 0.03
-        && app.glass.blur_mode == balanced_preset.blur_mode;
-    let is_frosted = (app.glass.backdrop_frost - frosted_preset.backdrop_frost).abs() < 0.03
-        && app.glass.blur_mode == frosted_preset.blur_mode;
+    // P1 FIX: Include `menu_expanded_frost` in preset active detection!
+    let matches_preset = |p: GlassSettings| -> bool {
+        (app.glass.backdrop_frost - p.backdrop_frost).abs() < 0.03
+            && (app.glass.menu_expanded_frost - p.menu_expanded_frost).abs() < 0.03
+            && app.glass.blur_mode == p.blur_mode
+    };
+    let is_clear = matches_preset(clear_preset);
+    let is_balanced = matches_preset(balanced_preset);
+    let is_frosted = matches_preset(frosted_preset);
+
+    let glass_effective =
+        app.theme_mode.is_translucent() && !matches!(app.backdrop, BackdropStatus::OpaqueFallback);
 
     // 5 Theme Modes row
     let mut modes_row = row![].spacing(6).align_y(Alignment::Center);
@@ -39,7 +47,7 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
         );
     }
 
-    // 3 Glass Presets row (Ultra Clear / Balanced / Deep Frosted)
+    // 3 Glass Presets row
     let presets_row = row![
         button(
             text(l.t("Siêu trong", "Ultra Clear"))
@@ -47,24 +55,24 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
                 .font(INTER_SEMIBOLD)
         )
         .padding([6, 13])
-        .style(theme::drive_pill_btn(t, is_clear))
-        .on_press(Message::SetGlassPreset(clear_preset)),
+        .style(theme::drive_pill_btn(t, glass_effective && is_clear))
+        .on_press_maybe(glass_effective.then_some(Message::SetGlassPreset(clear_preset))),
         button(
             text(l.t("Cân bằng", "Balanced"))
                 .size(11.5)
                 .font(INTER_SEMIBOLD)
         )
         .padding([6, 13])
-        .style(theme::drive_pill_btn(t, is_balanced))
-        .on_press(Message::SetGlassPreset(balanced_preset)),
+        .style(theme::drive_pill_btn(t, glass_effective && is_balanced))
+        .on_press_maybe(glass_effective.then_some(Message::SetGlassPreset(balanced_preset))),
         button(
             text(l.t("Mờ sâu", "Deep Frosted"))
                 .size(11.5)
                 .font(INTER_SEMIBOLD)
         )
         .padding([6, 13])
-        .style(theme::drive_pill_btn(t, is_frosted))
-        .on_press(Message::SetGlassPreset(frosted_preset)),
+        .style(theme::drive_pill_btn(t, glass_effective && is_frosted))
+        .on_press_maybe(glass_effective.then_some(Message::SetGlassPreset(frosted_preset))),
         space::horizontal(),
         button(
             text(if app.dock.pinned {
@@ -82,7 +90,6 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // Windows 11 OS Blur Mode Toggle (`Win11 Acrylic` vs `ClearGlass 0-Blur`)
     let blur_row = row![
         button(
             text(if is_vi {
@@ -96,9 +103,11 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
         .padding([6, 12])
         .style(theme::drive_pill_btn(
             t,
-            app.glass.blur_mode == BackdropBlurMode::Win11Acrylic
+            glass_effective && app.glass.blur_mode == BackdropBlurMode::Win11Acrylic
         ))
-        .on_press(Message::SetBlurMode(BackdropBlurMode::Win11Acrylic)),
+        .on_press_maybe(
+            glass_effective.then_some(Message::SetBlurMode(BackdropBlurMode::Win11Acrylic))
+        ),
         button(
             text(if is_vi {
                 BackdropBlurMode::ClearGlass.label_vi()
@@ -111,70 +120,16 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
         .padding([6, 12])
         .style(theme::drive_pill_btn(
             t,
-            app.glass.blur_mode == BackdropBlurMode::ClearGlass
+            glass_effective && app.glass.blur_mode == BackdropBlurMode::ClearGlass
         ))
-        .on_press(Message::SetBlurMode(BackdropBlurMode::ClearGlass)),
+        .on_press_maybe(
+            glass_effective.then_some(Message::SetBlurMode(BackdropBlurMode::ClearGlass))
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // Slider 1: Backdrop Frost (0-100%)
-    let backdrop_slider = column![
-        row![
-            text(l.t(
-                "Độ mờ nền (0–100%, thấp = thấy rõ màn hình & app phía sau)",
-                "Backdrop Frost (0–100%, lower = clearer desktop & windows behind)"
-            ))
-            .size(11.5)
-            .font(INTER_MEDIUM)
-            .color(t.text_primary),
-            space::horizontal(),
-            text(format!("{frost_pct}%"))
-                .size(11.5)
-                .font(MONO_MEDIUM)
-                .color(t.accent_text),
-        ]
-        .align_y(Alignment::Center),
-        slider(
-            0.0..=1.0,
-            app.glass.backdrop_frost,
-            Message::SetBackdropFrost
-        )
-        .step(0.01_f32)
-        .on_release(Message::PersistSettings)
-        .style(glass_slider_style(t)),
-    ]
-    .spacing(5);
-
-    // Slider 2: Expanded Menu Frost (65-98%)
-    let menu_slider = column![
-        row![
-            text(l.t(
-                "Độ mờ đục Menu mở rộng (65–98%, cao = chữ rõ nét hơn)",
-                "Expanded Menu Frost (65–98%, higher = crisper menu labels)"
-            ))
-            .size(11.5)
-            .font(INTER_MEDIUM)
-            .color(t.text_primary),
-            space::horizontal(),
-            text(format!("{menu_pct}%"))
-                .size(11.5)
-                .font(MONO_MEDIUM)
-                .color(t.accent_text),
-        ]
-        .align_y(Alignment::Center),
-        slider(
-            0.65..=0.98,
-            app.glass.menu_expanded_frost,
-            Message::SetMenuExpandedFrost
-        )
-        .step(0.01_f32)
-        .on_release(Message::PersistSettings)
-        .style(glass_slider_style(t)),
-    ]
-    .spacing(5);
-
-    column![
+    let mut controls = column![
         column![
             text(l.t("5 Chế độ Vật liệu Giao diện:", "5 Material Theme Modes:"))
                 .size(11.5)
@@ -191,26 +146,106 @@ pub fn glass_controls_section(app: &MinCleanApp, t: StudioTheme) -> Element<'_, 
             presets_row,
         ]
         .spacing(6),
-        column![
-            text(l.t(
-                "Kiểu làm mờ xuyên thấu Windows (DWM):",
-                "Windows See-Through Backdrop Mode (DWM):"
-            ))
-            .size(11.5)
-            .font(INTER_MEDIUM)
-            .color(t.text_secondary),
-            blur_row,
-        ]
-        .spacing(6),
-        backdrop_slider,
-        menu_slider,
     ]
-    .spacing(12)
-    .into()
+    .spacing(12);
+
+    if !glass_effective {
+        let note = if !app.theme_mode.is_translucent() {
+            l.t(
+                "Chế độ hiện tại sử dụng nền đặc (Opaque) — chọn VisionOS Glass Dark hoặc Light để bật tùy chỉnh kính mờ xuyên thấu DWM.",
+                "Current mode uses an opaque backdrop — select VisionOS Glass Dark or Light to enable live DWM transparency controls.",
+            )
+        } else {
+            l.t(
+                "Windows DWM hoặc trình kết xuất đồ họa hiện đang chạy chế độ dự phòng Nền đặc (Opaque Fallback).",
+                "Windows DWM or renderer is currently using Opaque Fallback; transparency controls are paused.",
+            )
+        };
+        controls = controls.push(
+            container(text(note).size(11.5).color(t.text_secondary))
+                .width(Length::Fill)
+                .padding([8, 12])
+                .style(theme::bento_inset_tile_style(t)),
+        );
+    } else {
+        let backdrop_slider = column![
+            row![
+                text(l.t(
+                    "Độ mờ nền (0–100%, thấp = thấy rõ màn hình & app phía sau)",
+                    "Backdrop Frost (0–100%, lower = clearer desktop & windows behind)"
+                ))
+                .size(11.5)
+                .font(INTER_MEDIUM)
+                .color(t.text_primary),
+                space::horizontal(),
+                text(format!("{frost_pct}%"))
+                    .size(11.5)
+                    .font(MONO_MEDIUM)
+                    .color(t.accent_text),
+            ]
+            .align_y(Alignment::Center),
+            slider(
+                0.0..=1.0,
+                app.glass.backdrop_frost,
+                Message::SetBackdropFrost
+            )
+            .step(0.01_f32)
+            .on_release(Message::PersistSettings)
+            .style(glass_slider_style(t)),
+        ]
+        .spacing(5);
+
+        let menu_slider = column![
+            row![
+                text(l.t(
+                    "Độ mờ đục Menu & Hộp thoại (65–98%, cao = chữ rõ nét hơn)",
+                    "Expanded Menu & Modal Frost (65–98%, higher = crisper labels)"
+                ))
+                .size(11.5)
+                .font(INTER_MEDIUM)
+                .color(t.text_primary),
+                space::horizontal(),
+                text(format!("{menu_pct}%"))
+                    .size(11.5)
+                    .font(MONO_MEDIUM)
+                    .color(t.accent_text),
+            ]
+            .align_y(Alignment::Center),
+            slider(
+                0.65..=0.98,
+                app.glass.menu_expanded_frost,
+                Message::SetMenuExpandedFrost
+            )
+            .step(0.01_f32)
+            .on_release(Message::PersistSettings)
+            .style(glass_slider_style(t)),
+        ]
+        .spacing(5);
+
+        controls = controls
+            .push(
+                column![
+                    text(l.t(
+                        "Kiểu làm mờ xuyên thấu Windows (DWM):",
+                        "Windows See-Through Backdrop Mode (DWM):"
+                    ))
+                    .size(11.5)
+                    .font(INTER_MEDIUM)
+                    .color(t.text_secondary),
+                    blur_row,
+                ]
+                .spacing(6),
+            )
+            .push(backdrop_slider)
+            .push(menu_slider);
+    }
+
+    controls.into()
 }
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
+    let is_vi = l == Lang::Vi;
     let t = app.current_theme();
     let total_reclaimed: u64 = app.audit_entries.iter().map(|e| e.bytes_reclaimed).sum();
 
@@ -219,7 +254,6 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         Lang::En => theme::LAYOUT_PRESET.label_en(),
     };
 
-    // Top Spatial Bento Header Card
     let header_card = container(
         row![
             column![
@@ -257,9 +291,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     env!("CARGO_PKG_VERSION"),
                     app.elevation.username,
                     if app.elevation.is_elevated {
-                        "ADMIN"
+                        l.t("QUẢN TRỊ", "ADMIN")
                     } else {
-                        "STANDARD"
+                        l.t("TIÊU CHUẨN", "STANDARD")
                     }
                 ))
                 .size(10.5)
@@ -287,7 +321,6 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .padding(16)
     .style(theme::bento_hero_style(t));
 
-    // 2-Column Spatial Bento KPI + Language Row
     let prefs_row = row![
         container(bento_tile(
             t,
@@ -355,7 +388,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     ]
     .spacing(12);
 
-    // === GLASS CLARITY & MENU FROST BENTO CARD (MinDesign v3.2 VisionOS) ===
+    // Glass Clarity Card
     let dwm_active = app.backdrop.is_translucent_active();
     let glass_card = container(
         column![
@@ -378,7 +411,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .style(theme::pill_badge_style(t, t.accent_from)),
                 space::horizontal(),
                 container(
-                    text(app.backdrop.label())
+                    text(app.backdrop.label_localized(is_vi))
                         .size(10.5)
                         .font(MONO_MEDIUM)
                         .color(if dwm_active { t.ok_text } else { t.text_muted })
@@ -399,13 +432,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     .padding(16)
     .style(theme::bento_hero_style(t));
 
-    // Auto-Update Bento Card (GitHub Releases + Ed25519 + BLAKE3)
+    // Auto-Update Bento Card (P1 FIX: responsive 2-row layout, 100% localized)
     let install_badge = if app.install_kind.is_all_users() {
-        "Native Setup · All Users"
+        l.t("Bộ cài Hệ thống (All Users)", "Native Setup · All Users")
     } else if app.install_kind.is_nsis() {
-        "Native Setup · User"
+        l.t("Bộ cài Người dùng (User)", "Native Setup · User")
     } else {
-        "Portable .exe"
+        l.t("Bản Portable .exe", "Portable .exe")
     };
     let last_check_str = if app.last_update_check_ts > 0 {
         crate::i18n::format_unix_local(app.last_update_check_ts)
@@ -413,20 +446,18 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         l.t("Chưa kiểm tra", "Never checked").to_string()
     };
 
-    let mut update_actions = row![
-        button(
-            text(if app.auto_check_updates {
-                l.t("Tự kiểm tra mỗi 6 giờ: BẬT", "Auto-check every 6h: ON")
-            } else {
-                l.t("Tự kiểm tra mỗi 6 giờ: TẮT", "Auto-check every 6h: OFF")
-            })
-            .size(11.5)
-            .font(INTER_MEDIUM)
-        )
-        .padding([6, 12])
-        .style(theme::drive_pill_btn(t, app.auto_check_updates))
-        .on_press(Message::ToggleAutoCheckUpdates),
-    ]
+    let mut update_actions = row![button(
+        text(if app.auto_check_updates {
+            l.t("Tự kiểm tra mỗi 6 giờ: BẬT", "Auto-check every 6h: ON")
+        } else {
+            l.t("Tự kiểm tra mỗi 6 giờ: TẮT", "Auto-check every 6h: OFF")
+        })
+        .size(11.5)
+        .font(INTER_MEDIUM)
+    )
+    .padding([6, 12])
+    .style(theme::drive_pill_btn(t, app.auto_check_updates))
+    .on_press(Message::ToggleAutoCheckUpdates),]
     .spacing(8)
     .align_y(Alignment::Center);
 
@@ -442,6 +473,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .on_press(Message::ClearSkippedVersion),
         );
     }
+
+    update_actions = update_actions.push(space::horizontal());
 
     if let Some(ref avail) = app.update_available {
         update_actions = update_actions.push(
@@ -526,25 +559,21 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            row![
-                text(l.t(
-                    "Nguồn phát hành: GitHub Releases (pqminh-4/MinClean · Stable)",
-                    "Release source: GitHub Releases (pqminh-4/MinClean · Stable)"
-                ))
-                .size(11.5)
-                .color(t.text_secondary),
-                space::horizontal(),
-                update_actions,
-            ]
-            .align_y(Alignment::Center),
+            text(l.t(
+                "Nguồn phát hành: GitHub Releases (pqminh-4/MinClean · Ổn định)",
+                "Release source: GitHub Releases (pqminh-4/MinClean · Stable)"
+            ))
+            .size(11.5)
+            .color(t.text_secondary),
+            update_actions,
         ]
-        .spacing(10),
+        .spacing(9),
     )
     .width(Length::Fill)
     .padding(16)
     .style(theme::card_style(t));
 
-    // Safety Kernel Built-In Rules + Custom Exclusions Bento Card
+    // Safety Kernel Built-In Rules (100% VI/EN) + Custom Exclusions Bento Card
     let mut safety_col = Column::new().spacing(8).push(
         row![
             icons::shield(16.0, t.ok_text),
@@ -574,7 +603,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     );
 
-    for rule in minclean_core::cleaner::protected_rules_summary() {
+    for rule in localized_protected_rules(l) {
         safety_col = safety_col.push(
             text(format!("• {rule}"))
                 .size(11.0)
@@ -622,15 +651,19 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .padding(16)
         .style(theme::bento_safety_card_style(t));
 
-    // Registry Backups Bento Card
+    // Registry Backups Bento Card (with P3 Delete .reg Backup button!)
     let v_gfx = violet_graphic(t);
     let v_txt = violet_text(t);
     let mut backups_col = Column::new().spacing(8).push(
         row![
-            text(l.t("Bản sao lưu Registry (.reg)", "Registry Backups (.reg)"))
-                .size(13.5)
-                .font(INTER_SEMIBOLD)
-                .color(t.text_primary),
+            text(format!(
+                "{} ({})",
+                l.t("Bản sao lưu Registry (.reg)", "Registry Backups (.reg)"),
+                app.reg_backups.len()
+            ))
+            .size(13.5)
+            .font(INTER_SEMIBOLD)
+            .color(t.text_primary),
             space::horizontal(),
             button(
                 row![
@@ -653,7 +686,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         backups_col = backups_col.push(
             text(l.t(
                 "Chưa có bản sao lưu Registry nào.",
-                "No Registry backups created yet."
+                "No Registry backups created yet.",
             ))
             .size(12.0)
             .color(t.text_muted),
@@ -680,8 +713,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .padding([5, 12])
                         .style(theme::accent_soft_btn(t, v_gfx, v_txt))
                         .on_press(Message::RestoreRegBackup(b.path.clone())),
+                        button(icons::uninstall(13.0, t.danger_text))
+                            .padding(6)
+                            .style(theme::icon_action_btn(t, true))
+                            .on_press(Message::RequestDeleteRegBackup(
+                                b.path.clone(),
+                                b.filename.clone(),
+                            )),
                     ]
-                    .spacing(12)
+                    .spacing(10)
                     .align_y(Alignment::Center),
                 )
                 .padding([7, 10])
@@ -695,12 +735,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .padding(16)
         .style(theme::card_style(t));
 
-    // Audit Log Bento Card
+    // Audit Log Bento Card (with Show More pagination + backup_path quick restore!)
+    let shown_audit = app.audit_entries.len().min(app.audit_limit);
     let mut audit_col = Column::new().spacing(8).push(
         row![
             text(format!(
-                "{} ({})",
+                "{} ({}/{})",
                 l.t("Nhật ký Dọn dẹp (Audit Log)", "Cleanup Audit Log"),
+                shown_audit,
                 app.audit_entries.len()
             ))
             .size(13.5)
@@ -729,17 +771,26 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         audit_col = audit_col.push(
             text(l.t(
                 "Chưa có thao tác dọn dẹp nào được ghi nhận.",
-                "No cleanup actions recorded yet."
+                "No cleanup actions recorded yet.",
             ))
             .size(12.0)
             .color(t.text_muted),
         );
     } else {
-        for entry in app.audit_entries.iter().take(80) {
+        for entry in app.audit_entries.iter().take(app.audit_limit) {
             let locked_txt = if entry.skipped_locked > 0 {
                 format!(" · {} {}", entry.skipped_locked, l.t("khóa", "locked"))
             } else {
                 String::new()
+            };
+            let backup_btn: Element<'_, Message> = if let Some(ref bp) = entry.backup_path {
+                button(text(".reg").size(10.0).font(MONO_MEDIUM))
+                    .padding([3, 8])
+                    .style(theme::accent_soft_btn(t, v_gfx, v_txt))
+                    .on_press(Message::RestoreRegBackup(bp.clone()))
+                    .into()
+            } else {
+                space::horizontal().width(Length::Fixed(0.0)).into()
             };
             audit_col = audit_col.push(
                 container(
@@ -757,7 +808,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text(format!(
                                 "{} · {} · {} {}{locked_txt}",
                                 format_rfc3339_local(&entry.timestamp),
-                                entry.action,
+                                localized_audit_action(&entry.action, l),
                                 entry.items_removed,
                                 l.t("mục", "items")
                             ))
@@ -767,16 +818,42 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         ]
                         .spacing(2)
                         .width(Length::Fill),
+                        backup_btn,
                         text(format!("+{}", format_bytes(entry.bytes_reclaimed)))
                             .size(12.5)
                             .font(MONO_MEDIUM)
                             .color(t.ok_text),
                     ]
-                    .spacing(12)
+                    .spacing(10)
                     .align_y(Alignment::Center),
                 )
                 .padding([7, 10])
                 .style(theme::bento_inset_tile_style(t)),
+            );
+        }
+
+        if app.audit_entries.len() > shown_audit {
+            let rem = app.audit_entries.len() - shown_audit;
+            audit_col = audit_col.push(
+                container(
+                    button(
+                        text(format!(
+                            "{} (+{} / {} {})",
+                            l.t("Xem thêm nhật ký", "Load More Entries"),
+                            rem.min(120),
+                            rem,
+                            l.t("còn lại", "remaining")
+                        ))
+                        .size(11.5)
+                        .font(INTER_MEDIUM),
+                    )
+                    .padding([6, 16])
+                    .style(theme::ghost_pill_btn(t))
+                    .on_press(Message::LoadMoreAudit),
+                )
+                .width(Length::Fill)
+                .padding([6, 0])
+                .center_x(Length::Fill),
             );
         }
     }
