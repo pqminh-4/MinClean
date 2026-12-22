@@ -755,11 +755,32 @@ pub fn clean_directory_contents(
 }
 
 #[cfg(test)]
+pub(crate) struct TestExclusionsGuard {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestExclusionsGuard {
+    fn drop(&mut self) {
+        set_custom_exclusions(&[]);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_custom_exclusions_for_test() -> TestExclusionsGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_custom_exclusions(&[]);
+    TestExclusionsGuard { _guard: guard }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn safety_kernel_blocks_critical_paths_and_traversal() {
+        let _excl_guard = lock_custom_exclusions_for_test();
         assert!(assert_safe_to_delete(Path::new("C:\\")).is_err());
         assert!(assert_safe_to_delete(Path::new("C:\\Windows\\System32")).is_err());
         assert!(assert_safe_to_delete(Path::new("C:\\Windows\\System32\\cmd.exe")).is_err());
@@ -773,11 +794,11 @@ mod tests {
 
         set_custom_exclusions(&["D:\\SecretVault".into()]);
         assert!(assert_safe_to_delete(Path::new("D:\\SecretVault\\doc.pdf")).is_err());
-        set_custom_exclusions(&[]);
     }
 
     #[test]
     fn permanent_delete_cleans_temp_tree_and_empty_dir() {
+        let _excl_guard = lock_custom_exclusions_for_test();
         let tmp = tempfile::tempdir().unwrap();
         let nested = tmp.path().join("node_modules").join("pkg");
         fs::create_dir_all(&nested).unwrap();
@@ -801,6 +822,7 @@ mod tests {
 
     #[test]
     fn safety_kernel_blocks_parent_dir_containing_secrets_vcs_or_custom_exclusions() {
+        let _excl_guard = lock_custom_exclusions_for_test();
         let tmp = tempfile::tempdir().unwrap();
 
         // 1. Parent containing .git folder must be blocked for both DryRun and Permanent
@@ -836,6 +858,5 @@ mod tests {
             err_excl.to_ascii_lowercase().contains("important_docs"),
             "unexpected error: {err_excl}"
         );
-        set_custom_exclusions(&[]);
     }
 }

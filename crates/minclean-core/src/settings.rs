@@ -157,6 +157,7 @@ mod tests {
 
     #[test]
     fn roundtrips_app_settings_json() {
+        let _excl_guard = safety::lock_custom_exclusions_for_test();
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("settings.json");
         let original = AppSettings {
@@ -194,8 +195,5 @@ mod tests {
         assert_eq!(legacy.backdrop_frost_pct, 24);
         assert_eq!(legacy.menu_expanded_frost_pct, 90);
         assert!(!legacy.dock_pinned);
-
-        // Clean up global exclusion after test
-        safety::set_custom_exclusions(&[]);
     }
 }
