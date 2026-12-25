@@ -74,3 +74,81 @@ pub fn open_in_terminal(path: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to open terminal: {e}"))?;
     Ok(())
 }
+
+/// Safely opens an `https://` URL in the user's default browser using Win32 `ShellExecuteW`
+/// (avoids `cmd.exe /C start` shell metacharacter parsing and console flashing).
+#[cfg(windows)]
+pub fn open_url_safe(url: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://")
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"')
+    {
+        return Err(format!("Refused to open unsafe URL: {trimmed}"));
+    }
+
+    let verb_w: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let url_w: Vec<u16> = OsStr::new(trimmed).encode_wide().chain(Some(0)).collect();
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb_w.as_ptr(),
+            url_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 {
+        return Err(format!(
+            "Failed to open URL in browser (ShellExecuteW code {})",
+            res as isize
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn open_url_safe(_url: &str) -> Result<(), String> {
+    Err("Opening URLs is only supported on Windows".to_string())
+}
+
+/// Expands Windows environment variables such as `%ProgramFiles%` or `%SystemRoot%`
+/// in `REG_EXPAND_SZ` registry values.
+#[cfg(windows)]
+pub fn expand_env_strings(raw: &str) -> String {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let wide: Vec<u16> = OsStr::new(raw).encode_wide().chain(Some(0)).collect();
+    let needed = unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return raw.to_string();
+    }
+    let mut buf = vec![0u16; needed as usize + 2];
+    let written =
+        unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if written == 0 {
+        return raw.to_string();
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    OsString::from_wide(&buf[..len])
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(not(windows))]
+pub fn expand_env_strings(raw: &str) -> String {
+    raw.to_string()
+}

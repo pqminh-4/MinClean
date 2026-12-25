@@ -33,6 +33,25 @@ pub fn format_extended_search_pattern(dir_path: &str) -> String {
 }
 
 #[cfg(windows)]
+fn query_real_compressed_file_size(ext_dir_prefix: &str, name: &str) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Storage::FileSystem::{GetCompressedFileSizeW, INVALID_FILE_SIZE};
+
+    let full = format!("{ext_dir_prefix}{name}");
+    let wide: Vec<u16> = std::ffi::OsStr::new(&full)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut high: u32 = 0;
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    if low == INVALID_FILE_SIZE && unsafe { GetLastError() } != 0 {
+        return None;
+    }
+    Some(((high as u64) << 32) | (low as u64))
+}
+
+#[cfg(windows)]
 fn read_dir_win32(dir_path: &str, cluster_size: u64) -> Vec<RawEntry> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -45,6 +64,7 @@ fn read_dir_win32(dir_path: &str, cluster_size: u64) -> Vec<RawEntry> {
     };
 
     let search_pattern = format_extended_search_pattern(dir_path);
+    let ext_dir_prefix = search_pattern.strip_suffix('*').unwrap_or(&search_pattern);
     let pattern_w: Vec<u16> = std::ffi::OsStr::new(&search_pattern)
         .encode_wide()
         .chain(Some(0))
@@ -107,6 +127,10 @@ fn read_dir_win32(dir_path: &str, cluster_size: u64) -> Vec<RawEntry> {
 
             let allocated_size = if logical_size == 0 {
                 0
+            } else if (flags & (FLAG_SPARSE | FLAG_COMPRESSED)) != 0 {
+                // Query real on-disk physical allocation so sparse VHDX & CompactOS files never inflate size
+                query_real_compressed_file_size(ext_dir_prefix, &name)
+                    .unwrap_or_else(|| logical_size.div_ceil(cluster_size) * cluster_size)
             } else {
                 logical_size.div_ceil(cluster_size) * cluster_size
             };

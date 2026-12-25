@@ -164,8 +164,8 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
         // === LAYER 1: GPU-CACHED STATIC TREEMAP TILES ===
         let base_geom = state.base_cache.draw(renderer, bounds.size(), |frame| {
             frame.fill(
-                &Path::rounded_rectangle(Point::ORIGIN, bounds.size(), border::Radius::from(14.0)),
-                Color::from_rgb(0.035, 0.047, 0.086),
+                &Path::rounded_rectangle(Point::ORIGIN, bounds.size(), border::Radius::from(13.0)),
+                Color::from_rgb8(0x11, 0x16, 0x15),
             );
 
             let data = state.layout.borrow();
@@ -186,7 +186,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         if is_dev {
                             with_alpha(AURORA_AMBER, 0.10)
                         } else {
-                            Color::from_rgba(0.068, 0.090, 0.145, 0.85)
+                            Color::from_rgba(0.095, 0.122, 0.118, 0.86)
                         },
                     );
                     frame.stroke(
@@ -371,7 +371,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         Size::new(tip_w, tip_h),
                         border::Radius::from(9.0),
                     );
-                    overlay.fill(&tip_path, Color::from_rgba(0.04, 0.055, 0.10, 0.95));
+                    overlay.fill(&tip_path, Color::from_rgba(0.085, 0.108, 0.104, 0.96));
                     overlay.stroke(
                         &tip_path,
                         Stroke::default()

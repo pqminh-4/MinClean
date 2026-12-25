@@ -94,28 +94,15 @@ pub fn render_installer(
     // Subtle vertical divider between Left Hero and Right Config Panel
     canvas.fill_rect(HERO_W, 0.0, 1.0, h, BORDER_SUBTLE);
 
-    // 2. Ambient Aurora radial glows on Left Hero column
-    let pulse = (st.anim_time * 1.4).sin() * 0.5 + 0.5;
-    canvas.fill_radial_glow(
-        HERO_W * 0.50,
-        118.0,
-        155.0 + pulse * 10.0,
-        AURORA_CYAN,
-        (36.0 + pulse * 10.0) as u8,
-    );
-    canvas.fill_radial_glow(
-        HERO_W * 0.25,
-        180.0,
-        115.0,
-        AURORA_EMERALD,
-        (24.0 + pulse * 8.0) as u8,
-    );
-    canvas.fill_radial_glow(
-        HERO_W * 0.78,
-        72.0,
-        100.0,
-        AURORA_VIOLET,
-        (28.0 + pulse * 6.0) as u8,
+    // 2. Calm 2-tone diagonal ambient wash on Left Hero column (zero neon radial blobs)
+    canvas.fill_rounded_rect_gradient(
+        0.0,
+        0.0,
+        HERO_W,
+        h,
+        0.0,
+        [20, 32, 28, 255],
+        [16, 22, 26, 255],
     );
 
     // Subtle top accent hairline inset cleanly inside Win11 rounded corners

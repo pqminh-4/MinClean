@@ -272,6 +272,10 @@ pub enum Message {
     StartUpdateDownload,
     CancelUpdateDownload,
     UpdateDownloadFinished(Result<std::path::PathBuf, String>),
+
+    // Optional automated visual QA screenshot capture (--qa-capture <path>)
+    QaCaptureTrigger,
+    QaScreenshotCaptured(window::Screenshot),
 }
 
 pub struct MinCleanApp {
@@ -364,6 +368,7 @@ pub struct MinCleanApp {
     pub update_progress_shared: Arc<Mutex<Option<UpdateDownloadProgress>>>,
     pub update_progress: Option<UpdateDownloadProgress>,
     pub update_error: Option<String>,
+    pub qa_capture_path: Option<std::path::PathBuf>,
 }
 
 impl MinCleanApp {
@@ -379,16 +384,18 @@ impl MinCleanApp {
             .unwrap_or(0);
         let should_auto_check = updater::should_auto_check(&saved, now_ts);
 
-        let cli_scan_path: Option<String> = {
+        let (cli_scan_path, qa_capture_path): (Option<String>, Option<std::path::PathBuf>) = {
             let mut args = std::env::args().skip(1);
             let mut target = None;
+            let mut qa_path = None;
             while let Some(a) = args.next() {
                 if a == "--scan" {
                     target = args.next().and_then(|raw| normalize_cli_scan_path(&raw));
-                    break;
+                } else if a == "--qa-capture" {
+                    qa_path = args.next().map(std::path::PathBuf::from);
                 }
             }
-            target
+            (target, qa_path)
         };
 
         let mut app = Self {
@@ -478,6 +485,7 @@ impl MinCleanApp {
             update_progress_shared: Arc::new(Mutex::new(None)),
             update_progress: None,
             update_error: None,
+            qa_capture_path: qa_capture_path.clone(),
         };
 
         let chrome_task = window::latest().map(Message::ApplyWin11Chrome);
@@ -521,11 +529,19 @@ impl MinCleanApp {
             global_dev_task,
             cleanup_old_task,
         ];
-        if should_auto_check {
+        if should_auto_check && qa_capture_path.is_none() {
             boot_tasks.push(app.update(Message::CheckForUpdates(false)));
         }
         if let Some(p) = cli_scan_path {
             boot_tasks.push(app.update(Message::StartScan(p)));
+        }
+        if qa_capture_path.is_some() {
+            boot_tasks.push(Task::perform(
+                async {
+                    tokio::time::sleep(Duration::from_millis(1400)).await;
+                },
+                |_| Message::QaCaptureTrigger,
+            ));
         }
 
         (app, Task::batch(boot_tasks))
@@ -544,16 +560,18 @@ impl MinCleanApp {
             use_logical: self.use_logical,
             cleaner_permanent: self.cleaner_permanent,
             dev_permanent: self.dev_permanent,
+            dedup_permanent: self.dedup_permanent,
             custom_exclusions: self.custom_exclusions.clone(),
             auto_check_updates: self.auto_check_updates,
             last_update_check_ts: self.last_update_check_ts,
             skipped_version: self.skipped_version.clone(),
+            ..AppSettings::default()
         };
         let _ = settings::save_settings(&s);
     }
 
     pub fn title(&self) -> String {
-        "MinClean — Studio Aurora".to_string()
+        "MinClean".to_string()
     }
 
     pub fn theme(&self) -> Theme {
@@ -2311,6 +2329,26 @@ impl MinCleanApp {
                     }
                 }
             }
+            Message::QaCaptureTrigger => window::latest().and_then(|id| {
+                window::screenshot(id).map(Message::QaScreenshotCaptured)
+            }),
+            Message::QaScreenshotCaptured(shot) => {
+                if let Some(ref out_path) = self.qa_capture_path {
+                    if let Some(parent) = out_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(file) = std::fs::File::create(out_path) {
+                        let w = std::io::BufWriter::new(file);
+                        let mut enc = png::Encoder::new(w, shot.size.width, shot.size.height);
+                        enc.set_color(png::ColorType::Rgba);
+                        enc.set_depth(png::BitDepth::Eight);
+                        if let Ok(mut writer) = enc.write_header() {
+                            let _ = writer.write_image_data(&shot.rgba);
+                        }
+                    }
+                }
+                iced::exit()
+            }
         }
     }
 
@@ -2360,7 +2398,14 @@ impl MinCleanApp {
         for (tab, accent, icon_fn, tip_vi, tip_en) in nav_items {
             let active = self.active_tab == tab;
             let btn = tooltip(
-                button(icon_fn(19.0, if active { accent } else { TEXT_SECONDARY }))
+                button(icon_fn(
+                    19.0,
+                    if active {
+                        accent
+                    } else {
+                        theme::with_alpha(accent, 0.72)
+                    },
+                ))
                     .width(Length::Fixed(42.0))
                     .height(Length::Fixed(42.0))
                     .padding(11)
@@ -2606,7 +2651,7 @@ impl MinCleanApp {
                 .font(INTER_BOLD)
                 .color(TEXT_PRIMARY),
             space::horizontal().width(Length::Fixed(6.0)),
-            container(drives_strip).max_width(500.0),
+            container(drives_strip).max_width(570.0),
             tooltip(
                 button(icons::folder(14.0, TEXT_SECONDARY))
                     .padding([6, 8])
@@ -2994,7 +3039,7 @@ impl MinCleanApp {
             )
             .padding([10, 16])
             .style(move |_, _| button::Style {
-                background: Some(Background::Color(Color::from_rgba(0.06, 0.08, 0.13, 0.96))),
+                background: Some(Background::Color(Color::from_rgba(0.095, 0.122, 0.118, 0.96))),
                 border: Border {
                     color: theme::with_alpha(accent, 0.52),
                     width: 1.0,

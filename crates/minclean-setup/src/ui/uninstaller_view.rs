@@ -1,7 +1,7 @@
 use crate::ops::config::{InstallScope, Lang};
 use crate::ui::canvas::{Canvas, FontKind, RenderAssets, UiRect};
 use crate::ui::theme::{
-    self, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, BG_CARD, BG_CARD_HOVER,
+    self, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, BG_CARD, BG_CARD_HOVER,
     BG_MIDNIGHT, BG_PANEL, BORDER_SOFT, BORDER_SUBTLE, TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
@@ -54,27 +54,8 @@ pub fn render_uninstaller(
     let l = st.lang;
 
     canvas.clear(BG_MIDNIGHT);
-    canvas.fill_rect(0.0, 0.0, w, h, BG_PANEL);
-
-    // Soft ambient top glow (Coral + Violet)
-    let pulse = (st.anim_time * 1.4).sin() * 0.5 + 0.5;
-    canvas.fill_radial_glow(
-        110.0,
-        64.0,
-        170.0,
-        AURORA_CORAL,
-        (26.0 + pulse * 8.0) as u8,
-    );
-    canvas.fill_radial_glow(w - 130.0, 56.0, 160.0, AURORA_VIOLET, 24);
-    canvas.fill_rounded_rect_gradient(
-        12.0,
-        0.0,
-        w - 24.0,
-        2.0,
-        1.0,
-        theme::with_alpha(AURORA_CORAL, 180),
-        theme::with_alpha(AURORA_VIOLET, 180),
-    );
+    // Calm 2-tone surface backdrop (zero pulsing neon blobs or rainbow top strip)
+    canvas.fill_rounded_rect_gradient(0.0, 0.0, w, h, 0.0, [26, 22, 24, 255], BG_PANEL);
 
     // Top bar
     hits.push((

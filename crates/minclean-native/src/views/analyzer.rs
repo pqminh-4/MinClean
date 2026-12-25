@@ -693,8 +693,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             column![
                 icons::brand_orb(72.0),
                 text(l.t(
-                    "Phân tích Ổ đĩa 1 Giây — Studio Aurora",
-                    "1-Second Disk Intelligence — Studio Aurora"
+                    "Phân tích Ổ đĩa 1 Giây",
+                    "1-Second Disk Intelligence"
                 ))
                 .size(22)
                 .font(INTER_BOLD)

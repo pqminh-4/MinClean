@@ -62,10 +62,17 @@ fn read_reg_install_dir(root: windows_sys::Win32::System::Registry::HKEY) -> Opt
     }
 
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let s = OsString::from_wide(&buf[..len])
+    let raw_str = OsString::from_wide(&buf[..len])
         .to_string_lossy()
         .trim()
         .to_string();
+    let s = if val_type == REG_EXPAND_SZ {
+        crate::platform::expand_env_strings(&raw_str)
+            .trim()
+            .to_string()
+    } else {
+        raw_str
+    };
     if s.is_empty() {
         None
     } else {
@@ -207,33 +214,81 @@ fn spawn_elevated_silent_installer(installer_path: &Path, args: &str) -> Result<
     Ok(())
 }
 
+/// Builds the exact silent installer argument list preserving scope and custom `install_dir`.
+pub fn build_silent_installer_args(all_users: bool, install_dir: Option<&Path>) -> Vec<String> {
+    let mut args = vec!["/S".to_string(), "/RELAUNCH".to_string()];
+    if all_users {
+        args.push("/ALLUSERS".to_string());
+    } else {
+        args.push("/CURRENTUSER".to_string());
+    }
+    if let Some(dir) = install_dir {
+        let s = dir.to_string_lossy();
+        if !s.trim().is_empty() {
+            args.push(format!("/D={s}"));
+        }
+    }
+    args
+}
+
+#[cfg(windows)]
+fn quote_arg_for_shell(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 /// Launches the verified installer in silent auto-update mode (`/S /RELAUNCH`).
 /// For All-Users (`Program Files`) installs when running non-elevated, triggers UAC `runas` once.
 /// When already running as Admin (MFT Turbo), the child process inherits elevation automatically.
-pub fn apply_nsis_update_for_scope(installer_path: &Path, all_users: bool) -> Result<(), String> {
+pub fn apply_nsis_update_for_scope(
+    installer_path: &Path,
+    all_users: bool,
+    install_dir: Option<&Path>,
+) -> Result<(), String> {
     if !installer_path.exists() {
         return Err("Verified installer file not found".to_string());
     }
+    let args = build_silent_installer_args(all_users, install_dir);
     #[cfg(windows)]
     if all_users && !crate::platform::is_elevated() {
-        return spawn_elevated_silent_installer(installer_path, "/S /RELAUNCH /ALLUSERS");
+        let joined = args
+            .iter()
+            .map(|a| quote_arg_for_shell(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return spawn_elevated_silent_installer(installer_path, &joined);
     }
 
     let mut cmd = Command::new(installer_path);
-    cmd.args(["/S", "/RELAUNCH"]);
-    if all_users {
-        cmd.arg("/ALLUSERS");
-    } else {
-        cmd.arg("/CURRENTUSER");
-    }
+    cmd.args(&args);
     cmd.spawn()
         .map_err(|e| format!("Failed launching installer updater: {e}"))?;
     Ok(())
-}
-
-/// Backwards-compatible wrapper launching Per-User silent installer update.
-pub fn apply_nsis_update(installer_path: &Path) -> Result<(), String> {
-    apply_nsis_update_for_scope(installer_path, false)
 }
 
 /// Performs a crash-safe Windows atomic rename-swap on a Portable executable:
@@ -267,9 +322,7 @@ pub fn swap_portable_binary(verified_exe: &Path, current_exe: &Path) -> Result<(
 
     if let Err(e) = fs::rename(current_exe, &backup_old) {
         let _ = fs::remove_file(&staged_new);
-        return Err(format!(
-            "Failed preparing portable binary swap: {e}"
-        ));
+        return Err(format!("Failed preparing portable binary swap: {e}"));
     }
 
     if let Err(e) = fs::rename(&staged_new, current_exe) {
@@ -285,24 +338,39 @@ pub fn swap_portable_binary(verified_exe: &Path, current_exe: &Path) -> Result<(
 }
 
 /// Swaps the portable binary in place and spawns the newly updated `MinClean.exe`
-/// (inheriting the current Administrator token if elevated).
+/// (inheriting the current Administrator token if elevated). Rolls back if relaunch fails.
 pub fn apply_portable_update(verified_exe: &Path) -> Result<(), String> {
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate running executable: {e}"))?;
     swap_portable_binary(verified_exe, &current_exe)?;
 
-    Command::new(&current_exe)
-        .spawn()
-        .map_err(|e| format!("Updated binary swapped, but relaunch failed: {e}"))?;
+    if let Err(e) = Command::new(&current_exe).spawn() {
+        // Attempt rollback so the user isn't left with an unlaunchable binary
+        if let (Some(parent), Some(fname)) = (
+            current_exe.parent(),
+            current_exe.file_name().and_then(|s| s.to_str()),
+        ) {
+            let backup_old = parent.join(format!("{fname}.old"));
+            let failed_new = parent.join(format!("{fname}.failed"));
+            if backup_old.exists() && fs::rename(&current_exe, &failed_new).is_ok() {
+                let _ = fs::rename(&backup_old, &current_exe);
+                let _ = fs::remove_file(&failed_new);
+            }
+        }
+        return Err(format!(
+            "Updated binary could not be launched (rolled back): {e}"
+        ));
+    }
     Ok(())
 }
 
 /// Dispatches Smart Hybrid update installation according to detected `InstallKind`.
 pub fn apply_verified_update(kind: &InstallKind, verified_path: &Path) -> Result<(), String> {
     match kind {
-        InstallKind::NsisInstalled { all_users, .. } => {
-            apply_nsis_update_for_scope(verified_path, *all_users)
-        }
+        InstallKind::NsisInstalled {
+            install_dir,
+            all_users,
+        } => apply_nsis_update_for_scope(verified_path, *all_users, Some(install_dir.as_path())),
         InstallKind::Portable { .. } => apply_portable_update(verified_path),
     }
 }
@@ -311,7 +379,8 @@ pub fn apply_verified_update(kind: &InstallKind, verified_path: &Path) -> Result
 /// from `%LOCALAPPDATA%\MinClean\updates\`. Safe to call on a background thread at startup.
 pub fn cleanup_stale_update_artifacts() {
     if let Ok(exe) = std::env::current_exe() {
-        if let (Some(parent), Some(fname)) = (exe.parent(), exe.file_name().and_then(|s| s.to_str()))
+        if let (Some(parent), Some(fname)) =
+            (exe.parent(), exe.file_name().and_then(|s| s.to_str()))
         {
             let old = parent.join(format!("{fname}.old"));
             if old.exists() {
@@ -409,5 +478,23 @@ mod tests {
                 exe_path: PathBuf::from(r"D:\Tools\MinClean.exe"),
             }
         );
+    }
+
+    #[test]
+    fn silent_installer_args_preserve_scope_and_custom_install_dir() {
+        let custom = Path::new(r"D:\Custom Apps\MinClean");
+        let args = build_silent_installer_args(true, Some(custom));
+        assert_eq!(
+            args,
+            vec![
+                "/S",
+                "/RELAUNCH",
+                "/ALLUSERS",
+                r"/D=D:\Custom Apps\MinClean"
+            ]
+        );
+
+        let per_user = build_silent_installer_args(false, None);
+        assert_eq!(per_user, vec!["/S", "/RELAUNCH", "/CURRENTUSER"]);
     }
 }

@@ -1,9 +1,6 @@
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
 
 /// Embedded Ed25519 Public Key for MinClean official releases (`pqminh-4/MinClean`).
 /// Private signing key lives exclusively in GitHub Actions Secret `MINCLEAN_SIGNING_KEY`.
@@ -53,34 +50,61 @@ pub fn verify_manifest_signature(
         .map_err(|_| "Update signature must be exactly 64 bytes".to_string())?;
     let sig = Signature::from_bytes(&sig_arr);
 
-    vk.verify_strict(raw_manifest_bytes, &sig)
-        .map_err(|_| "Ed25519 signature verification failed — update manifest rejected!".to_string())
+    vk.verify_strict(raw_manifest_bytes, &sig).map_err(|_| {
+        "Ed25519 signature verification failed — update manifest rejected!".to_string()
+    })
 }
 
-/// Enforces HTTPS-only and strict GitHub release host allowlist to prevent redirect/host hijacking.
+/// Enforces HTTPS-only, strict GitHub release host allowlist, and blocks userinfo (`@`)
+/// spoofing, whitespace, control characters, and shell metacharacters.
 pub fn validate_download_url(url: &str, allow_localhost_http: bool) -> Result<(), String> {
     let trimmed = url.trim();
-    if allow_localhost_http && trimmed.starts_with("http://127.0.0.1:") {
-        return Ok(());
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '@' | '"' | '\'' | '`' | '|' | '&' | ';' | '^' | '<' | '>'
+                )
+        })
+    {
+        return Err(format!(
+            "Unsafe or malformed update URL rejected: {trimmed}"
+        ));
     }
+
+    if allow_localhost_http {
+        if let Some(rest) = trimmed.strip_prefix("http://127.0.0.1:") {
+            let port_part = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if !port_part.is_empty() && port_part.chars().all(|c| c.is_ascii_digit()) {
+                return Ok(());
+            }
+            return Err(format!("Invalid localhost test URL: {trimmed}"));
+        }
+    }
+
     let Some(rest) = trimmed.strip_prefix("https://") else {
         return Err(format!(
             "Insecure update URL rejected (HTTPS required): {trimmed}"
         ));
     };
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = host_port
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("Invalid update URL authority: '{authority}'"));
+    }
+    let mut parts = authority.split(':');
+    let host = parts.next().unwrap_or("").to_ascii_lowercase();
+    if let Some(port) = parts.next() {
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) || parts.next().is_some() {
+            return Err(format!("Invalid port in update URL: '{authority}'"));
+        }
+    }
 
     if ALLOWED_DOWNLOAD_HOSTS.iter().any(|&h| h == host) {
         Ok(())
     } else {
-        Err(format!(
-            "Untrusted update download host rejected: '{host}'"
-        ))
+        Err(format!("Untrusted update download host rejected: '{host}'"))
     }
 }
 
@@ -98,31 +122,6 @@ pub fn is_newer_stable_version(current: &str, remote: &str) -> Result<bool, Stri
     }
 
     Ok(rem > cur)
-}
-
-/// Computes BLAKE3 hash of a staged file and verifies exact match with signed manifest hash.
-pub fn verify_file_blake3(path: &Path, expected_hex: &str) -> Result<(), String> {
-    let mut f = File::open(path).map_err(|e| format!("Cannot open downloaded file: {e}"))?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("Error hashing downloaded file: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual = hasher.finalize().to_hex().to_string();
-    let expected = expected_hex.trim().to_ascii_lowercase();
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!(
-            "BLAKE3 checksum mismatch! Expected {expected}, got {actual}"
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -175,6 +174,17 @@ mod tests {
         .is_ok());
         assert!(validate_download_url("http://github.com/pqminh-4/MinClean/a.exe", false).is_err());
         assert!(validate_download_url("https://evil.example.com/MinClean.exe", false).is_err());
+        // Userinfo spoofing & shell metacharacters MUST be rejected!
+        assert!(
+            validate_download_url("https://github.com:443@evil.example/MinClean.exe", false)
+                .is_err()
+        );
+        assert!(
+            validate_download_url("https://github.com/pqminh-4/MinClean&calc.exe", false).is_err()
+        );
+        assert!(
+            validate_download_url("https://github.com/pqminh-4/MinClean\"|cmd", false).is_err()
+        );
     }
 
     #[test]

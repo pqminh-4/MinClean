@@ -44,6 +44,12 @@ pub fn is_uninstall_cancelled_code(code: i32) -> bool {
     code == 1602 || code == 1223
 }
 
+/// Checks whether a native uninstaller exit code indicates success
+/// (`0 = ERROR_SUCCESS`, `3010 = ERROR_SUCCESS_REBOOT_REQUIRED`, `1641 = ERROR_SUCCESS_REBOOT_INITIATED`).
+pub fn is_uninstall_success_code(code: i32) -> bool {
+    matches!(code, 0 | 3010 | 1641)
+}
+
 /// Splits a raw Windows UninstallString into `(executable, arguments)` cleanly,
 /// handling both quoted paths and unquoted paths containing spaces (e.g. `C:\Program Files\...\unins000.exe /S`).
 pub fn parse_uninstall_command(raw_cmd: &str) -> Option<(String, String)> {
@@ -69,8 +75,8 @@ pub fn parse_uninstall_command(raw_cmd: &str) -> Option<(String, String)> {
         let mut search_from = 0usize;
         while let Some(rel) = lower[search_from..].find(ext) {
             let end_idx = search_from + rel + ext.len();
-            let boundary_ok = end_idx == trimmed.len()
-                || trimmed.as_bytes()[end_idx].is_ascii_whitespace();
+            let boundary_ok =
+                end_idx == trimmed.len() || trimmed.as_bytes()[end_idx].is_ascii_whitespace();
             if boundary_ok {
                 let candidate = trimmed[..end_idx].trim();
                 let args = trimmed[end_idx..].trim().to_string();
@@ -124,10 +130,7 @@ pub fn normalize_msi_uninstall_args(args: &str) -> String {
 }
 
 #[cfg(windows)]
-fn read_reg_string(
-    hkey: windows_sys::Win32::System::Registry::HKEY,
-    name: &str,
-) -> Option<String> {
+fn read_reg_string(hkey: windows_sys::Win32::System::Registry::HKEY, name: &str) -> Option<String> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
@@ -170,10 +173,17 @@ fn read_reg_string(
     }
 
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let s = OsString::from_wide(&buf[..len])
+    let raw_str = OsString::from_wide(&buf[..len])
         .to_string_lossy()
         .trim()
         .to_string();
+    let s = if val_type == REG_EXPAND_SZ {
+        crate::platform::expand_env_strings(&raw_str)
+            .trim()
+            .to_string()
+    } else {
+        raw_str
+    };
     if s.is_empty() {
         None
     } else {
@@ -456,8 +466,15 @@ fn enumerate_uninstall_hive(
             .collect();
 
         let mut h_item: HKEY = std::ptr::null_mut();
-        if unsafe { RegOpenKeyExW(h_parent, key_w.as_ptr(), 0, KEY_READ | extra_sam, &mut h_item) }
-            != ERROR_SUCCESS
+        if unsafe {
+            RegOpenKeyExW(
+                h_parent,
+                key_w.as_ptr(),
+                0,
+                KEY_READ | extra_sam,
+                &mut h_item,
+            )
+        } != ERROR_SUCCESS
         {
             continue;
         }
@@ -530,8 +547,7 @@ fn read_appx_manifest_label(install_loc: &str, fallback_name: &str) -> (String, 
                 Some(val.to_string())
             }
         };
-        let dname = extract_tag("DisplayName")
-            .unwrap_or_else(|| humanize_appx_name(fallback_name));
+        let dname = extract_tag("DisplayName").unwrap_or_else(|| humanize_appx_name(fallback_name));
         let pub_name = extract_tag("PublisherDisplayName").unwrap_or_default();
         return (dname, pub_name);
     }
@@ -550,23 +566,55 @@ fn humanize_appx_name(raw: &str) -> String {
 /// Enumerates removable Microsoft Store / MSIX / UWP applications for the current user.
 #[cfg(windows)]
 fn enumerate_store_apps() -> Vec<InstalledAppDto> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
 
-    let script = "Get-AppxPackage | Where-Object { -not $_.IsFramework -and -not $_.NonRemovable -and $_.SignatureKind -ne 'System' } | Select-Object Name, PackageFullName, Publisher, Version, InstallLocation | ConvertTo-Json -Compress";
-    let output = Command::new("powershell.exe")
+    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-AppxPackage | Where-Object { -not $_.IsFramework -and -not $_.NonRemovable -and $_.SignatureKind -ne 'System' } | Select-Object Name, PackageFullName, Publisher, Version, InstallLocation | ConvertTo-Json -Compress";
+    let Ok(mut child) = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    let Ok(out) = output else {
+        .spawn()
+    else {
         return Vec::new();
     };
-    if !out.status.success() {
+
+    // Drain stdout on a short-lived reader thread while enforcing a 12s deadline so a hung
+    // PowerShell / Appx service never blocks the Uninstaller tab forever.
+    let stdout_pipe = child.stdout.take();
+    let reader_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let exited_ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Vec::new();
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => return Vec::new(),
+        }
+    };
+
+    if !exited_ok {
         return Vec::new();
     }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let trimmed = stdout.trim();
+    let stdout_bytes = reader_handle.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let trimmed = stdout.trim().trim_start_matches('\u{feff}');
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -783,10 +831,10 @@ pub fn run_native_uninstaller(app: &InstalledAppDto, prefer_quiet: bool) -> Resu
     if app.is_store_app {
         use std::os::windows::process::CommandExt;
         if app.package_full_name.is_empty()
-            || app
+            || !app
                 .package_full_name
                 .chars()
-                .any(|c| c == '\'' || c == '"' || c == ';' || c == '|' || c == '&' || c == '`')
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
         {
             return Err("Invalid Store package identifier".to_string());
         }
@@ -813,7 +861,9 @@ pub fn run_native_uninstaller(app: &InstalledAppDto, prefer_quiet: bool) -> Resu
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, WaitForSingleObject, INFINITE,
+    };
     use windows_sys::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
@@ -861,7 +911,9 @@ pub fn run_native_uninstaller(app: &InstalledAppDto, prefer_quiet: bool) -> Resu
         if err.raw_os_error() == Some(1223) {
             return Ok(1223); // User cancelled UAC prompt
         }
-        return Err(format!("Failed to launch native uninstaller ({exe}): {err}"));
+        return Err(format!(
+            "Failed to launch native uninstaller ({exe}): {err}"
+        ));
     }
 
     let mut exit_code: u32 = 0;
@@ -904,7 +956,10 @@ mod tests {
     #[test]
     fn enumerates_real_windows_installed_apps() {
         let apps = list_installed_apps(None);
-        println!("Detected {} installed Windows applications (Win32 + Store)", apps.len());
+        println!(
+            "Detected {} installed Windows applications (Win32 + Store)",
+            apps.len()
+        );
         assert!(
             !apps.is_empty(),
             "Expected installed Windows applications in Registry / Store"

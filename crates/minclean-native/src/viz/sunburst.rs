@@ -1,7 +1,7 @@
 use crate::i18n::{format_bytes, format_count, Lang};
 use crate::theme::{
-    aurora_ring_color, with_alpha, AURORA_AMBER, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET,
-    INTER_BOLD, INTER_MEDIUM, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    aurora_ring_color, with_alpha, AURORA_AMBER, AURORA_CYAN, INTER_BOLD, INTER_MEDIUM,
+    MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Path, Stroke, Text};
@@ -329,25 +329,18 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         let dial_inner = max_r * 0.93;
         let dial_outer = max_r * 0.99;
 
-        // === LAYER 1: GPU-CACHED STATIC HALO + 120-TICK DIAL + LUMINOUS RINGS ===
+        // === LAYER 1: GPU-CACHED PRECISION 120-TICK DIAL + DAISYDISK-INSPIRED RINGS ===
         let base_geom = state.base_cache.draw(renderer, bounds.size(), |frame| {
-            for (offset_x, offset_y, col, rad_mult, alpha) in [
-                (max_r * 0.28, -max_r * 0.22, AURORA_CYAN, 0.92, 0.055),
-                (max_r * 0.22, max_r * 0.30, AURORA_EMERALD, 0.85, 0.045),
-                (-max_r * 0.30, max_r * 0.16, AURORA_VIOLET, 0.88, 0.050),
-            ] {
-                let halo_center = Point::new(center.x + offset_x, center.y + offset_y);
-                for step in 0..4 {
-                    let f = 1.0 - step as f32 * 0.2;
-                    let c = Path::circle(halo_center, max_r * rad_mult * f);
-                    frame.fill(&c, with_alpha(col, alpha * (0.4 + step as f32 * 0.2)));
-                }
-            }
+            // Subtle neutral studio dial backdrop (zero neon aurora blobs!)
+            frame.fill(
+                &Path::circle(center, dial_outer),
+                Color::from_rgba(1.0, 1.0, 1.0, 0.018),
+            );
 
             frame.stroke(
                 &Path::circle(center, dial_outer),
                 Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.095))
                     .with_width(1.0),
             );
             frame.stroke(
@@ -466,11 +459,11 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             }
         }
 
-        // Frosted Midnight Center Hub
+        // Tactile Pine-Slate Center Hub
         let hub_r = inner_hub - 5.0;
         overlay.fill(
             &Path::circle(center, hub_r),
-            Color::from_rgba(0.045, 0.062, 0.105, 0.96),
+            Color::from_rgba(0.075, 0.096, 0.092, 0.98),
         );
         overlay.stroke(
             &Path::circle(center, hub_r),

@@ -45,23 +45,56 @@ pub struct LeftoverScanReport {
 }
 
 const GENERIC_TOKENS: &[&str] = &[
-    "app", "apps", "client", "server", "service", "tools", "tool", "utils", "utility", "data",
-    "common", "shared", "runtime", "sdk", "driver", "drivers", "windows", "microsoft", "system",
-    "program", "software", "desktop", "launcher", "updater", "update", "setup", "install",
-    "installer", "temp", "cache", "logs", "config", "settings", "local", "roaming",
+    "app",
+    "apps",
+    "client",
+    "server",
+    "service",
+    "tools",
+    "tool",
+    "utils",
+    "utility",
+    "data",
+    "common",
+    "shared",
+    "runtime",
+    "sdk",
+    "driver",
+    "drivers",
+    "windows",
+    "microsoft",
+    "system",
+    "program",
+    "software",
+    "desktop",
+    "launcher",
+    "updater",
+    "update",
+    "setup",
+    "install",
+    "installer",
+    "temp",
+    "cache",
+    "logs",
+    "config",
+    "settings",
+    "local",
+    "roaming",
 ];
 
 fn normalize_token(s: &str) -> String {
     let base = s.split('(').next().unwrap_or(s).trim();
-    let words: Vec<&str> = base
-        .split_whitespace()
-        .take_while(|w| {
-            !w.chars().next().is_some_and(|c| c.is_ascii_digit())
-                && !w.eq_ignore_ascii_case("x64")
-                && !w.eq_ignore_ascii_case("x86")
-                && !w.eq_ignore_ascii_case("version")
-        })
-        .collect();
+    let mut words: Vec<&str> = Vec::new();
+    for (idx, w) in base.split_whitespace().enumerate() {
+        let is_arch_or_ver = w.eq_ignore_ascii_case("x64")
+            || w.eq_ignore_ascii_case("x86")
+            || w.eq_ignore_ascii_case("version");
+        let is_trailing_version = idx > 0 && w.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if is_arch_or_ver || is_trailing_version {
+            break;
+        }
+        words.push(w);
+    }
     words.join(" ").trim().to_string()
 }
 
@@ -87,7 +120,10 @@ fn reg_key_exists(full_key: &str) -> bool {
     };
 
     let (root, sub, sam) = if let Some(rest) = full_key.strip_prefix("HKLM\\") {
-        let extra = if rest.to_ascii_lowercase().starts_with("software\\wow6432node\\") {
+        let extra = if rest
+            .to_ascii_lowercase()
+            .starts_with("software\\wow6432node\\")
+        {
             KEY_WOW64_32KEY
         } else {
             KEY_WOW64_64KEY
@@ -252,7 +288,8 @@ pub fn scan_app_leftovers(
                     let nc = compact_alnum(&nl);
 
                     // 3a. Direct exact app folder: AppData\<AppName>
-                    let exact_app = nl == app_lower || (app_compact.len() >= 5 && nc == app_compact);
+                    let exact_app =
+                        nl == app_lower || (app_compact.len() >= 5 && nc == app_compact);
                     if exact_app {
                         let p = e.path();
                         if assert_safe_to_delete(&p).is_ok()
@@ -269,8 +306,9 @@ pub fn scan_app_leftovers(
                                 confidence: LeftoverConfidence::Medium,
                                 reason_vi: "Thư mục dữ liệu / cấu hình khớp chính xác tên ứng dụng"
                                     .to_string(),
-                                reason_en: "AppData/ProgramData folder matching exact application name"
-                                    .to_string(),
+                                reason_en:
+                                    "AppData/ProgramData folder matching exact application name"
+                                        .to_string(),
                                 default_selected: false,
                             });
                         }
@@ -288,14 +326,12 @@ pub fn scan_app_leftovers(
                                 }
                                 let sn = sub.file_name().to_string_lossy().to_ascii_lowercase();
                                 let snc = compact_alnum(&sn);
-                                if sn == app_lower
-                                    || (app_compact.len() >= 5 && snc == app_compact)
+                                if sn == app_lower || (app_compact.len() >= 5 && snc == app_compact)
                                 {
                                     let nested = sub.path();
                                     if assert_safe_to_delete(&nested).is_ok()
                                         && !items.iter().any(|x| {
-                                            x.path
-                                                .eq_ignore_ascii_case(&nested.to_string_lossy())
+                                            x.path.eq_ignore_ascii_case(&nested.to_string_lossy())
                                         })
                                     {
                                         let (_, bytes) = measure_path(&nested);
@@ -555,5 +591,13 @@ mod tests {
 
         fs::remove_file(&uninst).unwrap();
         assert!(is_app_installation_truly_gone(&app, false));
+    }
+
+    #[test]
+    fn normalize_token_preserves_numeric_leading_app_names() {
+        assert_eq!(normalize_token("7-Zip 24.08 (x64)"), "7-Zip");
+        assert_eq!(normalize_token("1Password 8.10.2"), "1Password");
+        assert_eq!(normalize_token("3DMark 2.28"), "3DMark");
+        assert_eq!(normalize_token("Acme Reader 1.0"), "Acme Reader");
     }
 }

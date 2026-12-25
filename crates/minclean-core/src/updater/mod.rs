@@ -55,7 +55,13 @@ impl InstallKind {
     }
 
     pub fn is_all_users(&self) -> bool {
-        matches!(self, Self::NsisInstalled { all_users: true, .. })
+        matches!(
+            self,
+            Self::NsisInstalled {
+                all_users: true,
+                ..
+            }
+        )
     }
 }
 
@@ -93,8 +99,8 @@ pub fn should_auto_check(settings: &AppSettings, now_ts: i64) -> bool {
 }
 
 pub use apply::{
-    apply_nsis_update, apply_portable_update, apply_verified_update,
-    cleanup_stale_update_artifacts, detect_install_kind,
+    apply_nsis_update_for_scope, apply_portable_update, apply_verified_update,
+    build_silent_installer_args, cleanup_stale_update_artifacts, detect_install_kind,
 };
 pub use client::{check_for_updates, download_update_artifact};
 pub use verify::EMBEDDED_PUBLIC_KEY_HEX;

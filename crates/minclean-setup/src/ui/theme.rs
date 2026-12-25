@@ -1,26 +1,26 @@
 use tiny_skia::Color;
 
-/// Exact Studio Aurora color palette matching `crates/minclean-native/src/theme.rs`.
-pub const BG_MIDNIGHT: [u8; 4] = [7, 9, 18, 255]; // #070912
-pub const BG_HERO: [u8; 4] = [11, 14, 24, 255]; // #0B0E18
-pub const BG_PANEL: [u8; 4] = [14, 18, 30, 255]; // #0E121E
-pub const BG_CARD: [u8; 4] = [17, 22, 35, 255]; // #111623
-pub const BG_CARD_HOVER: [u8; 4] = [23, 29, 46, 255]; // #171D2E
-pub const BG_INPUT: [u8; 4] = [11, 15, 25, 255]; // #0B0F19
+/// MinClean — macOS Sequoia / Arc Tactile Craft (Sage Jade + Mint Slate) palette for native Setup.
+pub const BG_MIDNIGHT: [u8; 4] = [16, 20, 19, 255]; // #101413
+pub const BG_HERO: [u8; 4] = [20, 27, 25, 255]; // #141B19
+pub const BG_PANEL: [u8; 4] = [22, 27, 26, 255]; // #161B1A
+pub const BG_CARD: [u8; 4] = [28, 35, 34, 255]; // #1C2322
+pub const BG_CARD_HOVER: [u8; 4] = [36, 44, 43, 255]; // #242C2B
+pub const BG_INPUT: [u8; 4] = [18, 23, 22, 255]; // #121716
 
-pub const BORDER_SUBTLE: [u8; 4] = [255, 255, 255, 20];
-pub const BORDER_SOFT: [u8; 4] = [255, 255, 255, 36];
+pub const BORDER_SUBTLE: [u8; 4] = [255, 255, 255, 21];
+pub const BORDER_SOFT: [u8; 4] = [255, 255, 255, 38];
 
-pub const TEXT_PRIMARY: [u8; 4] = [243, 245, 250, 255]; // #F3F5FA
-pub const TEXT_SECONDARY: [u8; 4] = [158, 169, 191, 255]; // #9EA9BF
-pub const TEXT_MUTED: [u8; 4] = [101, 112, 136, 255]; // #657088
-pub const TEXT_DARK: [u8; 4] = [7, 15, 22, 255]; // Dark text on glowing Emerald/Cyan CTA
+pub const TEXT_PRIMARY: [u8; 4] = [241, 245, 243, 255]; // #F1F5F3
+pub const TEXT_SECONDARY: [u8; 4] = [158, 171, 165, 255]; // #9EABA5
+pub const TEXT_MUTED: [u8; 4] = [110, 124, 119, 255]; // #6E7C77
+pub const TEXT_DARK: [u8; 4] = [3, 29, 19, 255]; // Deep forest ink on Satin Sage CTA
 
-pub const AURORA_CYAN: [u8; 4] = [46, 201, 250, 255]; // #2EC9FA
-pub const AURORA_EMERALD: [u8; 4] = [29, 218, 159, 255]; // #1DDA9F
-pub const AURORA_VIOLET: [u8; 4] = [139, 112, 250, 255]; // #8B70FA
-pub const AURORA_AMBER: [u8; 4] = [251, 176, 59, 255]; // #FBB03B
-pub const AURORA_CORAL: [u8; 4] = [246, 88, 119, 255]; // #F65877
+pub const AURORA_CYAN: [u8; 4] = [52, 199, 150, 255]; // #34C796 Sage Jade
+pub const AURORA_EMERALD: [u8; 4] = [56, 184, 174, 255]; // #38B8AE Mint Teal
+pub const AURORA_VIOLET: [u8; 4] = [142, 138, 240, 255]; // #8E8AF0 Soft Periwinkle
+pub const AURORA_AMBER: [u8; 4] = [226, 164, 72, 255]; // #E2A448 Warm Ochre
+pub const AURORA_CORAL: [u8; 4] = [229, 107, 122, 255]; // #E56B7A Muted Rose
 
 #[inline]
 pub fn rgba(c: [u8; 4]) -> Color {

@@ -123,7 +123,15 @@ mod tests {
         let t0 = Instant::now();
         let mut arena = FileArena::with_capacity("C:\\".into(), ScanMode::NtfsMft, 100_050);
         for d in 0..50 {
-            let dir_id = arena.add_node(0, &format!("dir_{d}"), arena::FLAG_DIR, 0, 0, 1_700_000_000, 1);
+            let dir_id = arena.add_node(
+                0,
+                &format!("dir_{d}"),
+                arena::FLAG_DIR,
+                0,
+                0,
+                1_700_000_000,
+                1,
+            );
             for f in 0..2000 {
                 let sz = ((d * 2000 + f + 1) as u64) * 4096;
                 arena.add_node(dir_id, &format!("file_{f}.rs"), 0, sz, sz, 1_700_000_000, 1);

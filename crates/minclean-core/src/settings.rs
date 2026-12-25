@@ -24,6 +24,8 @@ pub struct AppSettings {
     #[serde(default = "default_dev_permanent")]
     pub dev_permanent: bool,
     #[serde(default)]
+    pub dedup_permanent: bool,
+    #[serde(default)]
     pub custom_exclusions: Vec<String>,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
@@ -31,6 +33,16 @@ pub struct AppSettings {
     pub last_update_check_ts: i64,
     #[serde(default)]
     pub skipped_version: Option<String>,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default = "default_blur_mode")]
+    pub blur_mode: String,
+    #[serde(default = "default_backdrop_frost_pct")]
+    pub backdrop_frost_pct: u8,
+    #[serde(default = "default_menu_expanded_frost_pct")]
+    pub menu_expanded_frost_pct: u8,
+    #[serde(default)]
+    pub dock_pinned: bool,
 }
 
 fn default_lang() -> String {
@@ -53,6 +65,22 @@ fn default_auto_check_updates() -> bool {
     true
 }
 
+fn default_theme_mode() -> String {
+    "vision_glass".to_string()
+}
+
+fn default_blur_mode() -> String {
+    "acrylic".to_string()
+}
+
+fn default_backdrop_frost_pct() -> u8 {
+    24
+}
+
+fn default_menu_expanded_frost_pct() -> u8 {
+    90
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -64,10 +92,16 @@ impl Default for AppSettings {
             use_logical: false,
             cleaner_permanent: false,
             dev_permanent: default_dev_permanent(),
+            dedup_permanent: false,
             custom_exclusions: Vec::new(),
             auto_check_updates: default_auto_check_updates(),
             last_update_check_ts: 0,
             skipped_version: None,
+            theme_mode: default_theme_mode(),
+            blur_mode: default_blur_mode(),
+            backdrop_frost_pct: default_backdrop_frost_pct(),
+            menu_expanded_frost_pct: default_menu_expanded_frost_pct(),
+            dock_pinned: false,
         }
     }
 }
@@ -77,10 +111,18 @@ pub fn settings_file_path() -> PathBuf {
 }
 
 pub fn load_settings_from(path: &Path) -> AppSettings {
-    let settings = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .unwrap_or_default();
+    let settings = match fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<AppSettings>(&raw) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                // Preserve corrupted settings file before defaults are written back
+                let backup = path.with_extension("json.corrupt.bak");
+                let _ = fs::copy(path, &backup);
+                AppSettings::default()
+            }
+        },
+        Err(_) => AppSettings::default(),
+    };
     safety::set_custom_exclusions(&settings.custom_exclusions);
     settings
 }
@@ -115,6 +157,7 @@ mod tests {
 
     #[test]
     fn roundtrips_app_settings_json() {
+        let _excl_guard = safety::lock_custom_exclusions_for_test();
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("settings.json");
         let original = AppSettings {
@@ -126,23 +169,31 @@ mod tests {
             use_logical: true,
             cleaner_permanent: true,
             dev_permanent: false,
+            dedup_permanent: true,
             custom_exclusions: vec!["D:\\Vault".into()],
             auto_check_updates: false,
             last_update_check_ts: 1_750_000_000,
             skipped_version: Some("0.3.0".into()),
+            theme_mode: "vision_glass_light".into(),
+            blur_mode: "clear_glass".into(),
+            backdrop_frost_pct: 12,
+            menu_expanded_frost_pct: 94,
+            dock_pinned: true,
         };
         save_settings_to(&file, &original).unwrap();
         let loaded = load_settings_from(&file);
         assert_eq!(loaded, original);
 
-        // Verify legacy settings.json without updater fields deserializes cleanly with defaults
+        // Verify legacy settings.json without updater/glass fields deserializes cleanly with defaults
         fs::write(&file, r#"{"lang":"vi","useLogical":true}"#).unwrap();
         let legacy = load_settings_from(&file);
         assert!(legacy.auto_check_updates);
         assert_eq!(legacy.last_update_check_ts, 0);
         assert_eq!(legacy.skipped_version, None);
-
-        // Clean up global exclusion after test
-        safety::set_custom_exclusions(&[]);
+        assert_eq!(legacy.theme_mode, "vision_glass");
+        assert_eq!(legacy.blur_mode, "acrylic");
+        assert_eq!(legacy.backdrop_frost_pct, 24);
+        assert_eq!(legacy.menu_expanded_frost_pct, 90);
+        assert!(!legacy.dock_pinned);
     }
 }

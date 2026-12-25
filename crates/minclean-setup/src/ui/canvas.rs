@@ -286,6 +286,7 @@ impl Canvas {
         }
     }
 
+    #[allow(dead_code)]
     pub fn fill_radial_glow(&mut self, cx: f32, cy: f32, radius: f32, color: [u8; 4], max_alpha: u8) {
         let scx = self.s(cx);
         let scy = self.s(cy);
@@ -507,9 +508,6 @@ impl Canvas {
             [33, 41, 61, 255]
         };
 
-        if on {
-            self.fill_radial_glow(x + w - 10.0, y + h * 0.5, 16.0, AURORA_EMERALD, 48);
-        }
         self.fill_rounded_rect(x, y, w, h, h * 0.5, track_c);
         self.stroke_rounded_rect(
             x,
@@ -528,9 +526,9 @@ impl Canvas {
         self.fill_circle(knob_cx, y + h * 0.5, 7.0, [246, 249, 255, 255]);
     }
 
-    pub fn draw_progress_bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, phase: f32) {
+    pub fn draw_progress_bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, _phase: f32) {
         let r = h * 0.5;
-        self.fill_rounded_rect(x, y, w, h, r, [20, 27, 45, 255]);
+        self.fill_rounded_rect(x, y, w, h, r, [22, 29, 27, 255]);
         self.stroke_rounded_rect(x, y, w, h, r, 1.0, BORDER_SOFT);
 
         let fill_w = (w * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { h } else { 0.0 });
@@ -541,14 +539,9 @@ impl Canvas {
                 fill_w,
                 h,
                 r,
-                AURORA_EMERALD,
                 AURORA_CYAN,
+                AURORA_EMERALD,
             );
-            // Animated subtle sheen traveling along the filled bar
-            let sheen_x = x + ((phase % 1.0) * (fill_w + 48.0)) - 24.0;
-            if sheen_x > x + 4.0 && sheen_x < x + fill_w - 4.0 {
-                self.fill_radial_glow(sheen_x, y + h * 0.5, h * 2.2, [255, 255, 255, 255], 70);
-            }
         }
     }
 
