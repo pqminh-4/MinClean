@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 const SFX_MAGIC: &[u8; 8] = b"MCSFX001";
 const SFX_TRAILER_LEN: usize = 88;
+const SFX_DICT_SIZE: u32 = 8 << 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,8 +352,12 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let mut hasher = blake3::Hasher::new();
     let mut compressed = Vec::with_capacity((uncompressed_size as usize) / 3);
     {
+        let mut lzma_opts = lzma_rust2::LzmaOptions::with_preset(preset);
+        // Clamp dictionary size to match minclean-setup's fixed SFX_DICT_SIZE (8 MiB)
+        // so high compression presets (7..=9) never produce undecodable streams.
+        lzma_opts.dict_size = lzma_opts.dict_size.min(SFX_DICT_SIZE);
         let opts = lzma_rust2::Lzma2Options {
-            lzma_options: lzma_rust2::LzmaOptions::with_preset(preset),
+            lzma_options: lzma_opts,
             ..Default::default()
         };
         let mut writer = lzma_rust2::Lzma2Writer::new(&mut compressed, opts);
@@ -408,7 +413,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         0.0
     };
 
-    println!("Packed Studio Aurora SFX Installer v{clean_ver}:");
+    println!("Packed MinClean Native SFX Installer v{clean_ver}:");
     println!("  output:     {}", out.display());
     println!(
         "  stub:       {:.2} MB ({} B)",

@@ -1,7 +1,7 @@
 use crate::i18n::{format_bytes, format_duration, Lang};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
+    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, SOFT_VIOLET, INTER_BOLD,
     INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views;
@@ -111,6 +111,7 @@ pub enum PendingConfirm {
         ids: Vec<String>,
         bytes: u64,
         permanent: bool,
+        includes_recycle_bin: bool,
     },
     CleanDev {
         paths: Vec<String>,
@@ -271,7 +272,7 @@ pub enum Message {
     OpenReleaseUrl(String),
     StartUpdateDownload,
     CancelUpdateDownload,
-    UpdateDownloadFinished(Result<std::path::PathBuf, String>),
+    UpdateDownloadFinished(u64, Result<std::path::PathBuf, String>),
 
     // Optional automated visual QA screenshot capture (--qa-capture <path>)
     QaCaptureTrigger,
@@ -350,10 +351,15 @@ pub struct MinCleanApp {
     pub leftover_report: Option<LeftoverScanReport>,
     pub leftover_selected: HashSet<String>,
 
-    // Settings & Audit
+    // Settings & Audit (preserve extended AppSettings fields without clobbering)
     pub custom_exclusions: Vec<String>,
     pub audit_entries: Vec<AuditEntry>,
     pub reg_backups: Vec<RegBackupInfo>,
+    theme_mode: String,
+    blur_mode: String,
+    backdrop_frost_pct: u8,
+    menu_expanded_frost_pct: u8,
+    dock_pinned: bool,
 
     // Auto-Updater
     pub install_kind: InstallKind,
@@ -364,6 +370,7 @@ pub struct MinCleanApp {
     pub update_available: Option<UpdateInfo>,
     pub update_modal_open: bool,
     pub update_downloading: bool,
+    pub update_gen: u64,
     pub update_cancel: Arc<AtomicBool>,
     pub update_progress_shared: Arc<Mutex<Option<UpdateDownloadProgress>>>,
     pub update_progress: Option<UpdateDownloadProgress>,
@@ -448,7 +455,7 @@ impl MinCleanApp {
 
             dedup_roots: saved.dedup_roots,
             dedup_min_kb: saved.dedup_min_kb.max(10),
-            dedup_permanent: false,
+            dedup_permanent: saved.dedup_permanent,
             dedup_scanning: false,
             dedup_gen: 0,
             dedup_cancel: Arc::new(AtomicBool::new(false)),
@@ -472,6 +479,11 @@ impl MinCleanApp {
             custom_exclusions: saved.custom_exclusions,
             audit_entries,
             reg_backups,
+            theme_mode: saved.theme_mode,
+            blur_mode: saved.blur_mode,
+            backdrop_frost_pct: saved.backdrop_frost_pct,
+            menu_expanded_frost_pct: saved.menu_expanded_frost_pct,
+            dock_pinned: saved.dock_pinned,
 
             install_kind,
             auto_check_updates: saved.auto_check_updates,
@@ -481,6 +493,7 @@ impl MinCleanApp {
             update_available: None,
             update_modal_open: false,
             update_downloading: false,
+            update_gen: 0,
             update_cancel: Arc::new(AtomicBool::new(false)),
             update_progress_shared: Arc::new(Mutex::new(None)),
             update_progress: None,
@@ -565,7 +578,11 @@ impl MinCleanApp {
             auto_check_updates: self.auto_check_updates,
             last_update_check_ts: self.last_update_check_ts,
             skipped_version: self.skipped_version.clone(),
-            ..AppSettings::default()
+            theme_mode: self.theme_mode.clone(),
+            blur_mode: self.blur_mode.clone(),
+            backdrop_frost_pct: self.backdrop_frost_pct,
+            menu_expanded_frost_pct: self.menu_expanded_frost_pct,
+            dock_pinned: self.dock_pinned,
         };
         let _ = settings::save_settings(&s);
     }
@@ -642,8 +659,7 @@ impl MinCleanApp {
                 continue;
             }
             let mut keep_idx = 0usize;
-            for i in 1..g.files.len() {
-                let cur = &g.files[i];
+            for (i, cur) in g.files.iter().enumerate().skip(1) {
                 let best = &g.files[keep_idx];
                 let better = match self.dedup_policy {
                     KeepPolicy::Newest => cur.modified_ts > best.modified_ts,
@@ -1181,11 +1197,12 @@ impl MinCleanApp {
                     .map(|t| t.size_bytes)
                     .sum();
                 if !ids.is_empty() {
-                    let any_recycle_bin = ids.iter().any(|i| i == "win_recycle_bin");
+                    let includes_recycle_bin = ids.iter().any(|i| i == "win_recycle_bin");
                     self.pending_confirm = Some(PendingConfirm::CleanSystem {
                         ids,
                         bytes,
-                        permanent: self.cleaner_permanent || any_recycle_bin,
+                        permanent: self.cleaner_permanent,
+                        includes_recycle_bin,
                     });
                 }
                 Task::none()
@@ -1398,6 +1415,7 @@ impl MinCleanApp {
             }
             Message::ToggleDedupPermanent => {
                 self.dedup_permanent = !self.dedup_permanent;
+                self.persist_settings();
                 Task::none()
             }
             Message::StartDedup => {
@@ -1785,7 +1803,7 @@ impl MinCleanApp {
                         )
                     }
                     PendingConfirm::CleanSystem { ids, permanent, .. } => {
-                        let mode = if permanent {
+                        let non_recycle_mode = if permanent {
                             DeleteMode::Permanent
                         } else {
                             DeleteMode::RecycleBin
@@ -1793,23 +1811,64 @@ impl MinCleanApp {
                         Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {
-                                    let out = cleaner::clean_system_targets(&ids, mode);
-                                    if out.items_removed > 0 || out.bytes_reclaimed > 0 {
-                                        audit::record_audit(
-                                            "cleaner",
-                                            if permanent {
-                                                "permanent_delete"
-                                            } else {
-                                                "recycle_bin"
-                                            },
-                                            format!("System/GPU ({})", ids.join(", ")),
-                                            out.items_removed,
-                                            out.bytes_reclaimed,
-                                            out.skipped_locked,
-                                            None,
+                                    let (recycle_ids, other_ids) =
+                                        split_cleaner_target_ids(&ids);
+                                    let mut combined = CleanOutcome::default();
+
+                                    // Always empty existing Recycle Bin FIRST so files moved to
+                                    // Recycle Bin by other targets remain safely recoverable!
+                                    if !recycle_ids.is_empty() {
+                                        let rb_out = cleaner::clean_system_targets(
+                                            &recycle_ids,
+                                            DeleteMode::Permanent,
                                         );
+                                        if rb_out.items_removed > 0 || rb_out.bytes_reclaimed > 0 {
+                                            audit::record_audit(
+                                                "cleaner",
+                                                "empty_recycle_bin",
+                                                "Windows Recycle Bin".to_string(),
+                                                rb_out.items_removed,
+                                                rb_out.bytes_reclaimed,
+                                                rb_out.skipped_locked,
+                                                None,
+                                            );
+                                        }
+                                        combined.items_removed += rb_out.items_removed;
+                                        combined.bytes_reclaimed += rb_out.bytes_reclaimed;
+                                        combined.skipped_locked += rb_out.skipped_locked;
+                                        combined.errors.extend(rb_out.errors);
                                     }
-                                    Ok(out)
+
+                                    // Clean all other selected targets strictly honoring `cleaner_permanent`.
+                                    if !other_ids.is_empty() {
+                                        let other_out = cleaner::clean_system_targets(
+                                            &other_ids,
+                                            non_recycle_mode,
+                                        );
+                                        if other_out.items_removed > 0
+                                            || other_out.bytes_reclaimed > 0
+                                        {
+                                            audit::record_audit(
+                                                "cleaner",
+                                                if permanent {
+                                                    "permanent_delete"
+                                                } else {
+                                                    "recycle_bin"
+                                                },
+                                                format!("System/GPU ({})", other_ids.join(", ")),
+                                                other_out.items_removed,
+                                                other_out.bytes_reclaimed,
+                                                other_out.skipped_locked,
+                                                None,
+                                            );
+                                        }
+                                        combined.items_removed += other_out.items_removed;
+                                        combined.bytes_reclaimed += other_out.bytes_reclaimed;
+                                        combined.skipped_locked += other_out.skipped_locked;
+                                        combined.errors.extend(other_out.errors);
+                                    }
+
+                                    Ok(combined)
                                 })
                                 .await
                                 .map_err(|e| format!("{e}"))?
@@ -2218,9 +2277,9 @@ impl MinCleanApp {
             }
             Message::OpenReleaseUrl(url) => {
                 if updater::verify::validate_download_url(&url, false).is_ok() {
-                    let _ = std::process::Command::new("cmd.exe")
-                        .args(["/C", "start", "", &url])
-                        .spawn();
+                    if let Err(e) = platform::open_url_safe(&url) {
+                        return self.push_toast(true, false, e);
+                    }
                 }
                 Task::none()
             }
@@ -2241,6 +2300,10 @@ impl MinCleanApp {
                 if self.update_downloading {
                     return Task::none();
                 }
+
+                self.update_cancel.store(true, Ordering::SeqCst);
+                self.update_gen = self.update_gen.saturating_add(1);
+                let gen = self.update_gen;
 
                 self.update_downloading = true;
                 self.update_error = None;
@@ -2266,7 +2329,7 @@ impl MinCleanApp {
 
                 Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || {
+                        let res = tokio::task::spawn_blocking(move || {
                             updater::download_update_artifact(
                                 &info.artifact,
                                 &dest_path,
@@ -2280,18 +2343,24 @@ impl MinCleanApp {
                             )
                         })
                         .await
-                        .map_err(|e| format!("Download worker panicked: {e}"))?
+                        .map_err(|e| format!("Download worker panicked: {e}"))
+                        .and_then(|x| x);
+                        (gen, res)
                     },
-                    Message::UpdateDownloadFinished,
+                    |(g, r)| Message::UpdateDownloadFinished(g, r),
                 )
             }
             Message::CancelUpdateDownload => {
                 self.update_cancel.store(true, Ordering::SeqCst);
+                self.update_gen = self.update_gen.saturating_add(1);
                 self.update_downloading = false;
                 self.update_progress = None;
                 Task::none()
             }
-            Message::UpdateDownloadFinished(res) => {
+            Message::UpdateDownloadFinished(gen, res) => {
+                if gen != self.update_gen {
+                    return Task::none();
+                }
                 self.update_downloading = false;
                 self.update_progress = None;
                 match res {
@@ -2355,39 +2424,39 @@ impl MinCleanApp {
     pub fn view(&self) -> Element<'_, Message> {
         let l = self.lang;
 
-        // === 1. ULTRA-SLIM STUDIO AURORA ICON RAIL (62px) WITH TOOLTIPS ===
+        // === 1. ULTRA-SLIM TELEMETRY ICON RAIL (62px) WITH TOOLTIPS ===
         let nav_items: [NavRailSpec; 5] = [
             (
                 NavTab::Analyzer,
-                AURORA_CYAN,
+                SAGE_JADE,
                 icons::drive,
                 "Phân tích Ổ đĩa ($MFT)",
                 "Disk Analyzer ($MFT)",
             ),
             (
                 NavTab::Cleaner,
-                AURORA_EMERALD,
+                MINT_SLATE,
                 icons::sparkles,
                 "Dọn rác Hệ thống & GPU",
                 "System & GPU Cleaner",
             ),
             (
                 NavTab::Dev,
-                AURORA_AMBER,
+                WARM_AMBER,
                 icons::terminal,
                 "Dọn Dự án Lập trình",
                 "Developer Hygiene",
             ),
             (
                 NavTab::Dedup,
-                AURORA_VIOLET,
+                SOFT_VIOLET,
                 icons::dedup,
                 "Tìm File Trùng BLAKE3",
                 "BLAKE3 Duplicate Finder",
             ),
             (
                 NavTab::Uninstaller,
-                AURORA_CORAL,
+                MUTED_CORAL,
                 icons::uninstall,
                 "Gỡ Cài Đặt Sạch Tàn Dư",
                 "Deep Uninstaller",
@@ -2446,7 +2515,7 @@ impl MinCleanApp {
             button(icons::settings(
                 19.0,
                 if self.active_tab == NavTab::Settings {
-                    AURORA_CYAN
+                    SAGE_JADE
                 } else {
                     TEXT_SECONDARY
                 },
@@ -2456,7 +2525,7 @@ impl MinCleanApp {
             .padding(11)
             .style(theme::nav_icon_btn(
                 self.active_tab == NavTab::Settings,
-                AURORA_CYAN,
+                SAGE_JADE,
             ))
             .on_press(Message::SetTab(NavTab::Settings)),
             container(
@@ -2517,7 +2586,7 @@ impl MinCleanApp {
         .height(Length::Fill)
         .style(theme::rail_style);
 
-        // === 2. FLOATING ROUNDED STUDIO AURORA TOP PILL HEADER (SUPPORTS ALL DRIVES) ===
+        // === 2. FLOATING ROUNDED TOP PILL HEADER (SUPPORTS ALL DRIVES) ===
         let mut drive_pills = row![].spacing(6).align_y(Alignment::Center);
         for d in &self.drives {
             let is_active_drive = self
@@ -2533,7 +2602,7 @@ impl MinCleanApp {
                 .height(Length::Fixed(6.5))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if is_active_drive {
-                        AURORA_CYAN
+                        SAGE_JADE
                     } else {
                         TEXT_MUTED
                     })),
@@ -2583,22 +2652,22 @@ impl MinCleanApp {
                 .unwrap_or_default();
             container(
                 row![
-                    icons::zap(12.5, AURORA_EMERALD),
+                    icons::zap(12.5, MINT_SLATE),
                     text(format!("MFT TURBO{timing}"))
                         .size(11)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_EMERALD),
+                        .color(MINT_SLATE),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .padding([6, 12])
-            .style(theme::pill_badge_style(AURORA_EMERALD))
+            .style(theme::pill_badge_style(MINT_SLATE))
             .into()
         } else {
             button(
                 row![
-                    icons::shield(13.0, AURORA_AMBER),
+                    icons::shield(13.0, WARM_AMBER),
                     text(l.t("Bật MFT Turbo (Admin)", "Enable MFT Turbo (Admin)"))
                         .size(11.5)
                         .font(INTER_SEMIBOLD),
@@ -2607,7 +2676,7 @@ impl MinCleanApp {
                 .align_y(Alignment::Center),
             )
             .padding([6, 12])
-            .style(theme::accent_soft_btn(AURORA_AMBER))
+            .style(theme::accent_soft_btn(WARM_AMBER))
             .on_press(Message::TriggerElevate)
             .into()
         };
@@ -2616,7 +2685,7 @@ impl MinCleanApp {
             tooltip(
                 button(
                     row![
-                        icons::update_up(13.0, AURORA_EMERALD),
+                        icons::update_up(13.0, MINT_SLATE),
                         text(format!("v{}", info.version))
                             .size(11.5)
                             .font(MONO_MEDIUM),
@@ -2625,7 +2694,7 @@ impl MinCleanApp {
                     .align_y(Alignment::Center),
                 )
                 .padding([6, 11])
-                .style(theme::accent_soft_btn(AURORA_EMERALD))
+                .style(theme::accent_soft_btn(MINT_SLATE))
                 .on_press(Message::OpenUpdateModal),
                 container(
                     text(format!(
@@ -2741,7 +2810,7 @@ impl MinCleanApp {
                                     text(format_bytes(sz))
                                         .size(14)
                                         .font(MONO_MEDIUM)
-                                        .color(AURORA_CYAN),
+                                        .color(SAGE_JADE),
                                     button(icons::close(14.0, TEXT_SECONDARY))
                                         .padding(6)
                                         .style(theme::win_control_btn(false))
@@ -2758,7 +2827,7 @@ impl MinCleanApp {
                                                     .font(INTER_MEDIUM),
                                             )
                                             .padding([8, 14])
-                                            .style(theme::accent_soft_btn(AURORA_CYAN))
+                                            .style(theme::accent_soft_btn(SAGE_JADE))
                                             .on_press(Message::NavigateNode(nid)),
                                         )
                                     } else {
@@ -2791,7 +2860,7 @@ impl MinCleanApp {
                                     space::horizontal(),
                                     button(text("Recycle Bin").size(12).font(INTER_SEMIBOLD))
                                         .padding([8, 14])
-                                        .style(theme::accent_soft_btn(AURORA_AMBER))
+                                        .style(theme::accent_soft_btn(WARM_AMBER))
                                         .on_press(Message::RequestDeleteNode(nid, false)),
                                     button(
                                         text(l.t("Xóa vĩnh viễn", "Permanent"))
@@ -2838,82 +2907,113 @@ impl MinCleanApp {
         }
 
         if let Some(ref confirm) = self.pending_confirm {
-            let (title, detail, bytes, permanent) = match confirm {
-                PendingConfirm::DeleteAnalyzerNode {
-                    name,
-                    path,
-                    bytes,
-                    permanent,
-                    ..
-                } => (name.clone(), path.clone(), *bytes, *permanent),
-                PendingConfirm::CleanSystem {
-                    ids,
-                    bytes,
-                    permanent,
-                } => (
-                    l.t("Xác nhận dọn Cache Hệ thống & GPU", "Confirm System & GPU Cleanup")
-                        .to_string(),
-                    format!("{} {}", ids.len(), l.t("nhóm đã chọn", "targets selected")),
-                    *bytes,
-                    *permanent,
-                ),
-                PendingConfirm::CleanDev {
-                    paths,
-                    bytes,
-                    permanent,
-                    ..
-                } => (
-                    l.t("Xác nhận dọn thư mục Build Dev", "Confirm Dev Artifact Cleanup")
-                        .to_string(),
-                    format!("{} {}", paths.len(), l.t("thư mục", "folders")),
-                    *bytes,
-                    *permanent,
-                ),
-                PendingConfirm::DedupTrash {
-                    paths,
-                    bytes,
-                    permanent,
-                } => (
-                    if *permanent {
-                        l.t("Xóa vĩnh viễn tệp trùng lặp", "Permanently Delete Duplicates")
-                    } else {
-                        l.t("Chuyển bản trùng vào Recycle Bin", "Move Duplicates to Recycle Bin")
-                    }
-                    .to_string(),
-                    format!("{} {}", paths.len(), l.t("tệp", "files")),
-                    *bytes,
-                    *permanent,
-                ),
-                PendingConfirm::DedupHardlink { pairs, bytes } => (
-                    l.t("Hợp nhất bằng NTFS Hardlink (Pro)", "Merge via NTFS Hardlink (Pro)")
-                        .to_string(),
-                    format!(
-                        "{} {}",
-                        pairs.len(),
-                        l.t(
-                            "tệp cùng phân vùng (xác thực lại BLAKE3 trước khi gộp)",
-                            "same-volume files (re-verified with BLAKE3 before swap)"
-                        )
+            let (title, detail, bytes, permanent, mixed_recycle_bin, only_recycle_bin) =
+                match confirm {
+                    PendingConfirm::DeleteAnalyzerNode {
+                        name,
+                        path,
+                        bytes,
+                        permanent,
+                        ..
+                    } => (name.clone(), path.clone(), *bytes, *permanent, false, false),
+                    PendingConfirm::CleanSystem {
+                        ids,
+                        bytes,
+                        permanent,
+                        includes_recycle_bin,
+                    } => (
+                        l.t("Xác nhận dọn Cache Hệ thống & GPU", "Confirm System & GPU Cleanup")
+                            .to_string(),
+                        format!("{} {}", ids.len(), l.t("nhóm đã chọn", "targets selected")),
+                        *bytes,
+                        *permanent,
+                        !*permanent && *includes_recycle_bin && ids.len() > 1,
+                        !*permanent && *includes_recycle_bin && ids.len() == 1,
                     ),
-                    *bytes,
-                    false,
-                ),
-                PendingConfirm::ClearAuditLog => (
-                    l.t("Xóa toàn bộ Nhật ký Dọn dẹp?", "Clear Entire Audit Log?")
+                    PendingConfirm::CleanDev {
+                        paths,
+                        bytes,
+                        permanent,
+                        ..
+                    } => (
+                        l.t("Xác nhận dọn thư mục Build Dev", "Confirm Dev Artifact Cleanup")
+                            .to_string(),
+                        format!("{} {}", paths.len(), l.t("thư mục", "folders")),
+                        *bytes,
+                        *permanent,
+                        false,
+                        false,
+                    ),
+                    PendingConfirm::DedupTrash {
+                        paths,
+                        bytes,
+                        permanent,
+                    } => (
+                        if *permanent {
+                            l.t("Xóa vĩnh viễn tệp trùng lặp", "Permanently Delete Duplicates")
+                        } else {
+                            l.t("Chuyển bản trùng vào Recycle Bin", "Move Duplicates to Recycle Bin")
+                        }
                         .to_string(),
-                    l.t(
-                        "Thao tác này xóa lịch sử thống kê dung lượng đã thu hồi (không ảnh hưởng bản sao lưu .reg).",
-                        "This removes recorded cleanup history (your .reg backup files stay intact).",
-                    )
-                    .to_string(),
-                    0,
-                    true,
-                ),
-            };
+                        format!("{} {}", paths.len(), l.t("tệp", "files")),
+                        *bytes,
+                        *permanent,
+                        false,
+                        false,
+                    ),
+                    PendingConfirm::DedupHardlink { pairs, bytes } => (
+                        l.t("Hợp nhất bằng NTFS Hardlink (Pro)", "Merge via NTFS Hardlink (Pro)")
+                            .to_string(),
+                        format!(
+                            "{} {}",
+                            pairs.len(),
+                            l.t(
+                                "tệp cùng phân vùng (xác thực lại BLAKE3 trước khi gộp)",
+                                "same-volume files (re-verified with BLAKE3 before swap)"
+                            )
+                        ),
+                        *bytes,
+                        false,
+                        false,
+                        false,
+                    ),
+                    PendingConfirm::ClearAuditLog => (
+                        l.t("Xóa toàn bộ Nhật ký Dọn dẹp?", "Clear Entire Audit Log?")
+                            .to_string(),
+                        l.t(
+                            "Thao tác này xóa lịch sử thống kê dung lượng đã thu hồi (không ảnh hưởng bản sao lưu .reg).",
+                            "This removes recorded cleanup history (your .reg backup files stay intact).",
+                        )
+                        .to_string(),
+                        0,
+                        true,
+                        false,
+                        false,
+                    ),
+                };
 
+            let is_destructive = permanent || only_recycle_bin;
             let warn_banner = if matches!(confirm, PendingConfirm::ClearAuditLog) {
                 l.t("Không thể hoàn tác thao tác xóa nhật ký", "This action cannot be undone")
                     .to_string()
+            } else if only_recycle_bin {
+                format!(
+                    "{} · {}",
+                    l.t(
+                        "Thùng rác Windows sẽ được làm trống vĩnh viễn (không thể hoàn tác)",
+                        "Windows Recycle Bin will be permanently emptied (cannot be undone)"
+                    ),
+                    format_bytes(bytes)
+                )
+            } else if mixed_recycle_bin {
+                format!(
+                    "{} · {}",
+                    l.t(
+                        "Thùng rác hiện có sẽ dọn vĩnh viễn trước; các mục Temp/Cache khác vẫn chuyển an toàn vào Recycle Bin",
+                        "Existing Recycle Bin will empty first; other Temp/Cache targets still move safely to Recycle Bin"
+                    ),
+                    format_bytes(bytes)
+                )
             } else if permanent {
                 format!(
                     "{} · {}",
@@ -2931,23 +3031,23 @@ impl MinCleanApp {
                 )
             };
 
+            let banner_color = if is_destructive {
+                MUTED_CORAL
+            } else if mixed_recycle_bin {
+                WARM_AMBER
+            } else {
+                MINT_SLATE
+            };
+
             let card = opaque(
                 container(
                     column![
                         text(title).size(15).font(INTER_BOLD).color(TEXT_PRIMARY),
                         text(detail).size(12).font(MONO_MEDIUM).color(TEXT_SECONDARY),
-                        container(text(warn_banner).size(12).color(if permanent {
-                            AURORA_CORAL
-                        } else {
-                            AURORA_EMERALD
-                        }))
-                        .width(Length::Fill)
-                        .padding([10, 14])
-                        .style(theme::aurora_card_accent(if permanent {
-                            AURORA_CORAL
-                        } else {
-                            AURORA_EMERALD
-                        })),
+                        container(text(warn_banner).size(12).color(banner_color))
+                            .width(Length::Fill)
+                            .padding([10, 14])
+                            .style(theme::aurora_card_accent(banner_color)),
                         row![
                             space::horizontal(),
                             button(text(l.t("Hủy", "Cancel")).size(12.5).font(INTER_MEDIUM))
@@ -2956,7 +3056,7 @@ impl MinCleanApp {
                                 .on_press(Message::CancelConfirm),
                             button(text(l.t("Xác nhận", "Confirm")).size(12.5).font(INTER_BOLD))
                                 .padding([8, 20])
-                                .style(if permanent {
+                                .style(if is_destructive {
                                     theme::danger_cta_btn
                                         as fn(&Theme, button::Status) -> button::Style
                                 } else {
@@ -3023,11 +3123,11 @@ impl MinCleanApp {
 
         if let Some(ref t_msg) = self.toast {
             let accent = if t_msg.is_error {
-                AURORA_CORAL
+                MUTED_CORAL
             } else if t_msg.is_warning {
-                AURORA_AMBER
+                WARM_AMBER
             } else {
-                AURORA_EMERALD
+                MINT_SLATE
             };
             let toast_pill = button(
                 row![
@@ -3221,6 +3321,21 @@ fn apply_windows11_dwm_chrome(window: &dyn window::Window) {
 #[cfg(not(windows))]
 fn apply_windows11_dwm_chrome(_window: &dyn window::Window) {}
 
+/// Separates `win_recycle_bin` from other cleaner target IDs so emptying the Recycle Bin
+/// never silently forces Temp/Cache targets into `DeleteMode::Permanent`.
+fn split_cleaner_target_ids(ids: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut recycle_ids = Vec::new();
+    let mut other_ids = Vec::new();
+    for id in ids {
+        if id == "win_recycle_bin" {
+            recycle_ids.push(id.clone());
+        } else {
+            other_ids.push(id.clone());
+        }
+    }
+    (recycle_ids, other_ids)
+}
+
 /// Normalizes paths passed via `--scan`, including Windows Explorer context-menu quirks
 /// where `"C:\"` expands to `C:"` because `\"` escapes the closing quote in argv parsing.
 fn normalize_cli_scan_path(raw: &str) -> Option<String> {
@@ -3249,5 +3364,17 @@ mod tests {
             Some(r"D:\My Projects\App")
         );
         assert_eq!(normalize_cli_scan_path("   "), None);
+    }
+
+    #[test]
+    fn splits_recycle_bin_from_other_cleaner_targets() {
+        let ids = vec![
+            "win_user_temp".to_string(),
+            "win_recycle_bin".to_string(),
+            "gpu_nvidia".to_string(),
+        ];
+        let (rb, others) = split_cleaner_target_ids(&ids);
+        assert_eq!(rb, vec!["win_recycle_bin"]);
+        assert_eq!(others, vec!["win_user_temp", "gpu_nvidia"]);
     }
 }

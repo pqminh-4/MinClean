@@ -2,7 +2,7 @@ use crate::app::{Message, MinCleanApp, UninstFilter, UninstSort};
 use crate::i18n::{format_bytes, format_install_date};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
+    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, SOFT_VIOLET, INTER_BOLD,
     INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use iced::border;
@@ -65,7 +65,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .width(Length::Fixed(230.0)),
         button(
             row![
-                icons::refresh(14.0, AURORA_CYAN),
+                icons::refresh(14.0, SAGE_JADE),
                 text(if app.uninst_loading {
                     l.t("Đang tải...", "Loading...")
                 } else {
@@ -218,7 +218,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .height(Length::Fixed(26.0))
                         .into()
                 } else if item.app.is_store_app {
-                    icons::sparkles(16.0, AURORA_CYAN).into()
+                    icons::sparkles(16.0, SAGE_JADE).into()
                 } else {
                     icons::uninstall(16.0, TEXT_MUTED).into()
                 };
@@ -259,7 +259,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 }
 
                 let hive_col = if item.app.is_store_app {
-                    AURORA_CYAN
+                    SAGE_JADE
                 } else {
                     TEXT_MUTED
                 };
@@ -330,7 +330,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .on_press(Message::ScanAppLeftovers(item.app.clone(), false)),
                         button(
                             row![
-                                icons::uninstall(13.0, AURORA_CORAL),
+                                icons::uninstall(13.0, MUTED_CORAL),
                                 text(if is_busy {
                                     l.t("Đang gỡ...", "Removing...")
                                 } else {
@@ -343,7 +343,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .align_y(Alignment::Center)
                         )
                         .padding([6, 12])
-                        .style(theme::accent_soft_btn(AURORA_CORAL))
+                        .style(theme::accent_soft_btn(MUTED_CORAL))
                         .on_press_maybe(
                             app.uninst_busy_id
                                 .is_none()
@@ -386,7 +386,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     "No leftover files or Registry keys detected!"
                 ))
                 .size(13)
-                .color(AURORA_EMERALD),
+                .color(MINT_SLATE),
             )
             .width(Length::Fill)
             .padding(24)
@@ -396,8 +396,8 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         for item in &report.items {
             let checked = app.leftover_selected.contains(&item.id);
             let conf_col = match item.confidence {
-                LeftoverConfidence::High => AURORA_EMERALD,
-                LeftoverConfidence::Medium => AURORA_AMBER,
+                LeftoverConfidence::High => MINT_SLATE,
+                LeftoverConfidence::Medium => WARM_AMBER,
                 LeftoverConfidence::Low => TEXT_MUTED,
             };
             let conf_label = match item.confidence {
@@ -406,9 +406,9 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 LeftoverConfidence::Low => l.t("Thấp", "Low"),
             };
             let kind_badge = match item.kind {
-                LeftoverKind::Registry => ("REG", AURORA_VIOLET),
-                LeftoverKind::Folder => ("DIR", AURORA_CYAN),
-                LeftoverKind::File => ("FILE", AURORA_AMBER),
+                LeftoverKind::Registry => ("REG", SOFT_VIOLET),
+                LeftoverKind::Folder => ("DIR", SAGE_JADE),
+                LeftoverKind::File => ("FILE", WARM_AMBER),
             };
             let reason = match l {
                 crate::i18n::Lang::Vi => &item.reason_vi,
@@ -426,13 +426,13 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             .center_y(Length::Fixed(18.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(if checked {
-                    AURORA_CORAL
+                    MUTED_CORAL
                 } else {
                     Color::from_rgba(1.0, 1.0, 1.0, 0.05)
                 })),
                 border: Border {
                     color: if checked {
-                        AURORA_CORAL
+                        MUTED_CORAL
                     } else {
                         theme::BORDER_SOFT
                     },
@@ -492,13 +492,13 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             .padding([10, 14])
             .style(move |_, _| button::Style {
                 background: Some(Background::Color(if checked {
-                    theme::with_alpha(AURORA_CORAL, 0.08)
+                    theme::with_alpha(MUTED_CORAL, 0.08)
                 } else {
                     theme::BG_CARD
                 })),
                 border: Border {
                     color: if checked {
-                        theme::with_alpha(AURORA_CORAL, 0.40)
+                        theme::with_alpha(MUTED_CORAL, 0.40)
                     } else {
                         theme::BORDER_SUBTLE
                     },
@@ -528,13 +528,13 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                         .font(INTER_BOLD)
                         .color(TEXT_PRIMARY),
                         row![
-                            icons::shield(13.0, AURORA_EMERALD),
+                            icons::shield(13.0, MINT_SLATE),
                             text(l.t(
                                 "Tự động xuất bản sao lưu .reg riêng biệt trước khi xóa từng khóa Registry",
                                 "Automatically exports a unique .reg backup before deleting each Registry key"
                             ))
                             .size(11.5)
-                            .color(AURORA_EMERALD),
+                            .color(MINT_SLATE),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -551,20 +551,20 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     Element::from(
                         container(
                             row![
-                                icons::shield(13.0, AURORA_CYAN),
+                                icons::shield(13.0, SAGE_JADE),
                                 text(l.t(
                                     "Thư mục hãng dùng chung đã được bảo vệ tự động (còn ứng dụng khác cùng hãng).",
                                     "Shared vendor directory protected automatically (other apps from same publisher remain)."
                                 ))
                                 .size(11.5)
-                                .color(AURORA_CYAN),
+                                .color(SAGE_JADE),
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding([8, 12])
-                        .style(theme::aurora_card_accent(AURORA_CYAN)),
+                        .style(theme::aurora_card_accent(SAGE_JADE)),
                     )
                 } else {
                     space::vertical().height(Length::Fixed(0.0)).into()

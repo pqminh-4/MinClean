@@ -2,11 +2,11 @@ use crate::app::{Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_rfc3339_local, Lang};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, SOFT_VIOLET, INTER_BOLD,
+    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
@@ -41,16 +41,16 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(11)
             .font(MONO_MEDIUM)
             .color(if app.elevation.is_elevated {
-                AURORA_EMERALD
+                MINT_SLATE
             } else {
-                AURORA_AMBER
+                WARM_AMBER
             })
         )
         .padding([5, 11])
         .style(theme::pill_badge_style(if app.elevation.is_elevated {
-            AURORA_EMERALD
+            MINT_SLATE
         } else {
-            AURORA_AMBER
+            WARM_AMBER
         })),
     ]
     .align_y(Alignment::Center);
@@ -96,7 +96,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text(format_bytes(total_reclaimed))
                         .size(22)
                         .font(INTER_BOLD)
-                        .color(AURORA_EMERALD),
+                        .color(MINT_SLATE),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -104,10 +104,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text("100% Native Rust · 0% WebView")
                         .size(11)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_CYAN)
+                        .color(SAGE_JADE)
                 )
                 .padding([4, 10])
-                .style(theme::pill_badge_style(AURORA_CYAN)),
+                .style(theme::pill_badge_style(SAGE_JADE)),
             ]
             .align_y(Alignment::Center)
         )
@@ -159,7 +159,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .font(MONO_MEDIUM)
             )
             .padding([6, 10])
-            .style(theme::accent_soft_btn(AURORA_AMBER))
+            .style(theme::accent_soft_btn(WARM_AMBER))
             .on_press(Message::ClearSkippedVersion),
         );
     }
@@ -168,7 +168,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         update_actions = update_actions.push(
             button(
                 row![
-                    icons::update_up(14.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                    icons::update_up(14.0, TEXT_ON_CTA),
                     text(format!(
                         "{} v{}",
                         l.t("Cập nhật lên", "Update to"),
@@ -189,7 +189,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     update_actions = update_actions.push(
         button(
             row![
-                icons::refresh(13.0, AURORA_CYAN),
+                icons::refresh(13.0, SAGE_JADE),
                 text(if app.update_checking {
                     l.t("Đang kiểm tra...", "Checking...")
                 } else {
@@ -209,7 +209,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let update_card = container(
         column![
             row![
-                icons::update_up(16.0, AURORA_CYAN),
+                icons::update_up(16.0, SAGE_JADE),
                 text(l.t("Cập nhật Phần mềm (Auto-Update)", "Software Updates (Auto-Update)"))
                     .size(13.5)
                     .font(INTER_SEMIBOLD)
@@ -218,18 +218,18 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text(format!("v{} · {install_badge}", env!("CARGO_PKG_VERSION")))
                         .size(10.5)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_CYAN)
+                        .color(SAGE_JADE)
                 )
                 .padding([2, 8])
-                .style(theme::pill_badge_style(AURORA_CYAN)),
+                .style(theme::pill_badge_style(SAGE_JADE)),
                 container(
                     text("Ed25519 + BLAKE3")
                         .size(10)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_EMERALD)
+                        .color(MINT_SLATE)
                 )
                 .padding([2, 8])
-                .style(theme::pill_badge_style(AURORA_EMERALD)),
+                .style(theme::pill_badge_style(MINT_SLATE)),
                 space::horizontal(),
                 text(format!(
                     "{}: {last_check_str}",
@@ -262,7 +262,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     // Safety Kernel Built-In Rules + Custom Exclusions Card
     let mut safety_col = Column::new().spacing(8).push(
         row![
-            icons::shield(16.0, AURORA_EMERALD),
+            icons::shield(16.0, MINT_SLATE),
             text(l.t(
                 "Lõi Bảo vệ Bất khả xâm phạm (Safety Kernel) & Ngoại lệ Tùy chỉnh",
                 "Immutable Safety Kernel & Custom Protected Folders"
@@ -273,7 +273,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             space::horizontal(),
             button(
                 row![
-                    icons::folder(13.0, AURORA_EMERALD),
+                    icons::folder(13.0, MINT_SLATE),
                     text(l.t("+ Thêm thư mục bảo vệ", "+ Add Protected Folder"))
                         .size(11.5)
                         .font(INTER_MEDIUM),
@@ -282,7 +282,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center)
             )
             .padding([5, 11])
-            .style(theme::accent_soft_btn(AURORA_EMERALD))
+            .style(theme::accent_soft_btn(MINT_SLATE))
             .on_press(Message::PickExclusionFolder),
         ]
         .spacing(8)
@@ -307,10 +307,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(l.t("BẢO VỆ", "PROTECTED"))
                             .size(9.5)
                             .font(MONO_MEDIUM)
-                            .color(AURORA_EMERALD)
+                            .color(MINT_SLATE)
                     )
                     .padding([1, 6])
-                    .style(theme::pill_badge_style(AURORA_EMERALD)),
+                    .style(theme::pill_badge_style(MINT_SLATE)),
                     text(dir.clone())
                         .size(11.5)
                         .font(MONO_MEDIUM)
@@ -343,7 +343,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             space::horizontal(),
             button(
                 row![
-                    icons::external(13.0, AURORA_CYAN),
+                    icons::external(13.0, SAGE_JADE),
                     text(l.t("Mở thư mục sao lưu", "Open Backup Folder"))
                         .size(11.5)
                         .font(INTER_MEDIUM),
@@ -386,7 +386,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .font(INTER_MEDIUM)
                     )
                     .padding([5, 12])
-                    .style(theme::accent_soft_btn(AURORA_VIOLET))
+                    .style(theme::accent_soft_btn(SOFT_VIOLET))
                     .on_press(Message::RestoreRegBackup(b.path.clone())),
                 ]
                 .spacing(12)
@@ -420,7 +420,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .font(INTER_MEDIUM),
                     )
                     .padding([5, 11])
-                    .style(theme::accent_soft_btn(AURORA_CORAL))
+                    .style(theme::accent_soft_btn(MUTED_CORAL))
                     .on_press(Message::RequestClearAuditLog),
                 )
             } else {
@@ -452,10 +452,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(entry.module.to_uppercase())
                             .size(9.5)
                             .font(MONO_MEDIUM)
-                            .color(AURORA_CYAN)
+                            .color(SAGE_JADE)
                     )
                     .padding([2, 7])
-                    .style(theme::pill_badge_style(AURORA_CYAN)),
+                    .style(theme::pill_badge_style(SAGE_JADE)),
                     column![
                         text(entry.summary.clone()).size(12.5).color(TEXT_PRIMARY),
                         text(format!(
@@ -474,7 +474,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text(format!("+{}", format_bytes(entry.bytes_reclaimed)))
                         .size(12.5)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_EMERALD),
+                        .color(MINT_SLATE),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),

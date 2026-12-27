@@ -46,15 +46,14 @@ pub const MONO_MEDIUM: Font = Font {
     style: iced::font::Style::Normal,
 };
 
-// === MINCLEAN — MACOS SEQUOIA / ARC TACTILE CRAFT (SAGE JADE + MINT SLATE) ===
-// Calm Pine-Slate Surfaces (Zero Midnight Neon #070912, Zero Neon Glow Blobs)
-pub const BG_MIDNIGHT: Color = Color::from_rgb8(0x10, 0x14, 0x13);
-pub const BG_RAIL: Color = Color::from_rgb8(0x13, 0x18, 0x17);
-pub const BG_HEADER: Color = Color::from_rgba(0.095, 0.122, 0.116, 0.88);
-pub const BG_CARD: Color = Color::from_rgba(0.102, 0.128, 0.124, 0.88);
-#[allow(dead_code)]
-pub const BG_CARD_HOVER: Color = Color::from_rgba(0.132, 0.162, 0.156, 0.94);
-pub const BG_DOCK: Color = Color::from_rgba(0.096, 0.122, 0.118, 0.95);
+// === MINCLEAN — CALM DISK TELEMETRY STUDIO (SEQUOIA TACTILE CRAFT) ===
+// Slate Charcoal (#111514) paired with Sage Jade (#22A374 / #19875F) + Mint Slate (#4F7B78)
+pub const BG_MIDNIGHT: Color = Color::from_rgb8(0x11, 0x15, 0x14);
+pub const BG_RAIL: Color = Color::from_rgb8(0x14, 0x19, 0x18);
+pub const BG_HEADER: Color = Color::from_rgba(0.098, 0.124, 0.119, 0.90);
+pub const BG_CARD: Color = Color::from_rgba(0.106, 0.132, 0.128, 0.88);
+pub const BG_CARD_HOVER: Color = Color::from_rgba(0.136, 0.166, 0.160, 0.94);
+pub const BG_DOCK: Color = Color::from_rgba(0.098, 0.124, 0.120, 0.95);
 
 pub const BORDER_SUBTLE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 pub const BORDER_SOFT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.145);
@@ -62,39 +61,41 @@ pub const BORDER_SOFT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.145);
 pub const TEXT_PRIMARY: Color = Color::from_rgb8(0xF1, 0xF5, 0xF3);
 pub const TEXT_SECONDARY: Color = Color::from_rgb8(0x9E, 0xAB, 0xA5);
 pub const TEXT_MUTED: Color = Color::from_rgb8(0x6E, 0x7C, 0x77);
+pub const TEXT_ON_CTA: Color = Color::from_rgb8(0xF4, 0xFA, 0xF7);
 
-// Curated macOS Settings Semantic Muted Palette (Sage Jade + Mint Slate Editorial Pairing)
-pub const AURORA_CYAN: Color = Color::from_rgb8(0x34, 0xC7, 0x96); // Primary Sage Jade
-pub const AURORA_EMERALD: Color = Color::from_rgb8(0x38, 0xB8, 0xAE); // Secondary Mint Teal
-pub const AURORA_VIOLET: Color = Color::from_rgb8(0x8E, 0x8A, 0xF0); // Soft Periwinkle
-pub const AURORA_AMBER: Color = Color::from_rgb8(0xE2, 0xA4, 0x48); // Warm Ochre
-pub const AURORA_CORAL: Color = Color::from_rgb8(0xE5, 0x6B, 0x7A); // Muted Rose
-pub const AURORA_BLUE: Color = Color::from_rgb8(0x66, 0x9D, 0xF2); // Steel Sapphire
-pub const AURORA_TEAL: Color = Color::from_rgb8(0x48, 0xB4, 0xBA); // Cool Slate Teal
+// Curated Sequoia Semantic Muted Palette (Sage Jade + Mint Slate Editorial Pairing)
+pub const SAGE_JADE: Color = Color::from_rgb8(0x22, 0xA3, 0x74); // #22A374 Primary Sage Jade
+pub const SAGE_JADE_DEEP: Color = Color::from_rgb8(0x19, 0x87, 0x5F); // #19875F Forest Jade Satin
+pub const MINT_SLATE: Color = Color::from_rgb8(0x5B, 0x9B, 0x96); // Luminous Mint Slate (#4F7B78 family)
+pub const SOFT_VIOLET: Color = Color::from_rgb8(0x8E, 0x8A, 0xF0); // Soft Periwinkle
+pub const WARM_AMBER: Color = Color::from_rgb8(0xE2, 0xA4, 0x48); // Warm Ochre
+pub const MUTED_CORAL: Color = Color::from_rgb8(0xE5, 0x6B, 0x7A); // Muted Rose
+pub const STEEL_BLUE: Color = Color::from_rgb8(0x66, 0x9D, 0xF2); // Steel Sapphire
+pub const SLATE_TEAL: Color = Color::from_rgb8(0x4F, 0x7B, 0x78); // #4F7B78 Deep Mint Slate
 
 /// Refined DaisyDisk-inspired muted jewel tones for Sunburst wedges & breakdown bars.
 pub fn aurora_ring_color(index: usize) -> Color {
     const PALETTE: [Color; 7] = [
-        AURORA_CYAN,
-        AURORA_BLUE,
-        AURORA_VIOLET,
-        AURORA_AMBER,
-        AURORA_EMERALD,
-        AURORA_CORAL,
-        AURORA_TEAL,
+        SAGE_JADE,
+        STEEL_BLUE,
+        SOFT_VIOLET,
+        WARM_AMBER,
+        MINT_SLATE,
+        MUTED_CORAL,
+        SLATE_TEAL,
     ];
     PALETTE[index % PALETTE.len()]
 }
 
 pub fn category_color(cat: u8) -> Color {
     match cat {
-        0 => AURORA_CYAN,    // Folder
-        1 => AURORA_BLUE,    // Code & Dev
-        2 => AURORA_AMBER,   // Build / Cache Dev
-        3 => AURORA_VIOLET,  // Video & Media
-        4 => AURORA_EMERALD, // Images & Design
-        5 => AURORA_CORAL,   // Archives & ISOs
-        6 => AURORA_TEAL,    // Apps & Binaries
+        0 => SAGE_JADE,   // Folder
+        1 => STEEL_BLUE,  // Code & Dev
+        2 => WARM_AMBER,  // Build / Cache Dev
+        3 => SOFT_VIOLET, // Video & Media
+        4 => MINT_SLATE,  // Images & Design
+        5 => MUTED_CORAL, // Archives & ISOs
+        6 => SLATE_TEAL,  // Apps & Binaries
         7 => Color::from_rgb8(0x7B, 0x93, 0xAD), // Docs & Data
         _ => Color::from_rgb8(0x64, 0x74, 0x78),
     }
@@ -112,28 +113,38 @@ fn satin_vertical(top: Color, bottom: Color) -> Background {
     ))
 }
 
+/// Frosted glass fill with a crisp 1px top specular hairline shimmer.
+fn glass_with_top_hairline(specular: Color, top: Color, bottom: Color) -> Background {
+    Background::Gradient(Gradient::Linear(
+        Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, specular)
+            .add_stop(0.025, top)
+            .add_stop(1.0, bottom),
+    ))
+}
+
 pub fn aurora_theme() -> Theme {
     Theme::custom(
         "MinClean Sage Studio".to_string(),
         iced::theme::Palette {
             background: BG_MIDNIGHT,
             text: TEXT_PRIMARY,
-            primary: AURORA_CYAN,
-            success: AURORA_EMERALD,
-            warning: AURORA_AMBER,
-            danger: AURORA_CORAL,
+            primary: SAGE_JADE,
+            success: MINT_SLATE,
+            warning: WARM_AMBER,
+            danger: MUTED_CORAL,
         },
     )
 }
 
 // === MACOS SEQUOIA / ARC SURFACE STYLES ===
 
-/// Calm 2-tone diagonal ambient wash: Deep Sage Jade (top-left) -> Cool Mint Slate (bottom-right).
+/// Calm 2-tone diagonal ambient wash: Deep Sage Jade (top-left) -> Mint Slate (bottom-right) on #111514.
 pub fn root_bg_style(_: &Theme) -> container::Style {
     let grad = Linear::new(Radians(2.42))
-        .add_stop(0.0, Color::from_rgb8(0x13, 0x1E, 0x1A))
+        .add_stop(0.0, Color::from_rgb8(0x14, 0x1E, 0x1B))
         .add_stop(0.48, BG_MIDNIGHT)
-        .add_stop(1.0, Color::from_rgb8(0x11, 0x17, 0x1D));
+        .add_stop(1.0, Color::from_rgb8(0x13, 0x1B, 0x1B));
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(grad))),
         text_color: Some(TEXT_PRIMARY),
@@ -155,7 +166,8 @@ pub fn rail_style(_: &Theme) -> container::Style {
 
 pub fn header_pill_bar_style(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(satin_vertical(
+        background: Some(glass_with_top_hairline(
+            Color::from_rgba(0.185, 0.228, 0.218, 0.94),
             Color::from_rgba(0.114, 0.145, 0.138, 0.90),
             BG_HEADER,
         )),
@@ -175,7 +187,8 @@ pub fn header_pill_bar_style(_: &Theme) -> container::Style {
 
 pub fn aurora_card_style(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(satin_vertical(
+        background: Some(glass_with_top_hairline(
+            Color::from_rgba(0.185, 0.226, 0.218, 0.92),
             Color::from_rgba(0.118, 0.148, 0.142, 0.90),
             BG_CARD,
         )),
@@ -213,7 +226,11 @@ pub fn aurora_card_accent(accent: Color) -> impl Fn(&Theme) -> container::Style 
 
 pub fn floating_dock_style(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_DOCK)),
+        background: Some(glass_with_top_hairline(
+            Color::from_rgba(0.175, 0.215, 0.208, 0.96),
+            Color::from_rgba(0.112, 0.142, 0.136, 0.95),
+            BG_DOCK,
+        )),
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
             width: 1.0,
@@ -237,7 +254,8 @@ pub fn modal_backdrop_style(_: &Theme) -> container::Style {
 
 pub fn modal_card_style(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(satin_vertical(
+        background: Some(glass_with_top_hairline(
+            Color::from_rgb8(0x28, 0x31, 0x2F),
             Color::from_rgb8(0x1C, 0x22, 0x20),
             Color::from_rgb8(0x16, 0x1B, 0x1A),
         )),
@@ -299,7 +317,7 @@ pub fn drive_pill_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if active {
-                with_alpha(AURORA_CYAN, 0.15)
+                with_alpha(SAGE_JADE, 0.16)
             } else if hovered {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.075)
             } else {
@@ -308,7 +326,7 @@ pub fn drive_pill_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button
             text_color: if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
             border: Border {
                 color: if active {
-                    with_alpha(AURORA_CYAN, 0.46)
+                    with_alpha(SAGE_JADE, 0.48)
                 } else if hovered {
                     BORDER_SOFT
                 } else {
@@ -359,36 +377,33 @@ pub fn accent_soft_btn(accent: Color) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
-/// Tactile macOS Sequoia Satin Sage-Jade Primary CTA (~4% vertical sheen, zero neon glow).
+/// Tactile macOS Sequoia Forest Jade Satin Primary CTA (#22A374 -> #19875F, zero neon glow).
 pub fn aurora_cta_btn(_: &Theme, status: button::Status) -> button::Style {
     let (top, bottom) = match status {
         button::Status::Hovered => (
-            Color::from_rgb8(0x2D, 0xC6, 0x91),
-            Color::from_rgb8(0x22, 0xA8, 0x7A),
+            Color::from_rgb8(0x29, 0xB4, 0x82),
+            Color::from_rgb8(0x1E, 0x97, 0x6B),
         ),
         button::Status::Pressed => (
-            Color::from_rgb8(0x1E, 0x9B, 0x70),
-            Color::from_rgb8(0x17, 0x84, 0x5E),
+            Color::from_rgb8(0x1C, 0x8E, 0x64),
+            Color::from_rgb8(0x14, 0x72, 0x50),
         ),
         button::Status::Disabled => (
-            Color::from_rgba(0.18, 0.56, 0.43, 0.40),
-            Color::from_rgba(0.18, 0.56, 0.43, 0.40),
+            Color::from_rgba(0.13, 0.50, 0.36, 0.40),
+            Color::from_rgba(0.13, 0.50, 0.36, 0.40),
         ),
-        button::Status::Active => (
-            Color::from_rgb8(0x26, 0xB6, 0x85),
-            Color::from_rgb8(0x1C, 0x99, 0x6E),
-        ),
+        button::Status::Active => (SAGE_JADE, SAGE_JADE_DEEP),
     };
     button::Style {
         background: Some(satin_vertical(top, bottom)),
-        text_color: Color::from_rgb8(0x03, 0x1D, 0x13),
+        text_color: TEXT_ON_CTA,
         border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.20),
             width: 1.0,
             radius: border::Radius::from(10.0),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.26),
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
             offset: Vector::new(0.0, 2.0),
             blur_radius: 6.0,
         },
@@ -457,7 +472,7 @@ pub fn row_hover_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button:
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if active {
-                with_alpha(AURORA_CYAN, 0.12)
+                with_alpha(SAGE_JADE, 0.13)
             } else if hovered {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.05)
             } else {
@@ -466,7 +481,7 @@ pub fn row_hover_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button:
             text_color: TEXT_PRIMARY,
             border: Border {
                 color: if active {
-                    with_alpha(AURORA_CYAN, 0.30)
+                    with_alpha(SAGE_JADE, 0.34)
                 } else {
                     Color::TRANSPARENT
                 },
@@ -484,7 +499,7 @@ pub fn aurora_input_style(_: &Theme, status: text_input::Status) -> text_input::
         background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.045)),
         border: Border {
             color: if focused {
-                with_alpha(AURORA_CYAN, 0.58)
+                with_alpha(SAGE_JADE, 0.58)
             } else {
                 BORDER_SUBTLE
             },
@@ -494,7 +509,7 @@ pub fn aurora_input_style(_: &Theme, status: text_input::Status) -> text_input::
         icon: TEXT_MUTED,
         placeholder: TEXT_MUTED,
         value: TEXT_PRIMARY,
-        selection: with_alpha(AURORA_CYAN, 0.28),
+        selection: with_alpha(SAGE_JADE, 0.28),
     }
 }
 

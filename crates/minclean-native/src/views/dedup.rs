@@ -2,8 +2,8 @@ use crate::app::{KeepPolicy, Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_count, format_duration, format_unix_local};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MINT_SLATE, MONO_MEDIUM, MUTED_CORAL,
+    SAGE_JADE, SOFT_VIOLET, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY, WARM_AMBER,
 };
 use iced::border;
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
@@ -29,13 +29,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .font(INTER_SEMIBOLD),
         )
         .padding([8, 16])
-        .style(theme::accent_soft_btn(AURORA_CORAL))
+        .style(theme::accent_soft_btn(MUTED_CORAL))
         .on_press(Message::CancelDedup)
         .into()
     } else {
         button(
             row![
-                icons::zap(14.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                icons::zap(14.0, TEXT_ON_CTA),
                 text(l.t("Bắt đầu quét BLAKE3", "Start BLAKE3 Scan"))
                     .size(12.5)
                     .font(INTER_BOLD),
@@ -107,7 +107,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .style(theme::aurora_scrollable_style),
             button(
                 row![
-                    icons::folder(13.0, AURORA_VIOLET),
+                    icons::folder(13.0, SOFT_VIOLET),
                     text(l.t("+ Thêm thư mục", "+ Add Folder"))
                         .size(11.5)
                         .font(INTER_MEDIUM),
@@ -116,7 +116,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
             )
             .padding([6, 12])
-            .style(theme::accent_soft_btn(AURORA_VIOLET))
+            .style(theme::accent_soft_btn(SOFT_VIOLET))
             .on_press(Message::PickDedupRoot),
         ]
         .spacing(10)
@@ -137,22 +137,22 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     format_count(res.size_candidates),
                     format_count(res.files_scanned)
                 ),
-                AURORA_CYAN
+                SAGE_JADE
             ),
             funnel_card(
                 l.t("2. Pre-Hash 4KB", "2. 4KB Pre-Hash"),
                 format_count(res.prehash_candidates),
-                AURORA_VIOLET
+                SOFT_VIOLET
             ),
             funnel_card(
                 l.t("3. Băm BLAKE3", "3. Full BLAKE3"),
                 format_duration(res.elapsed_ms),
-                AURORA_EMERALD
+                MINT_SLATE
             ),
             funnel_card(
                 l.t("4. Lãng phí", "4. Wasted Space"),
                 format_bytes(res.total_wasted_bytes),
-                AURORA_AMBER
+                WARM_AMBER
             ),
         ]
         .spacing(10);
@@ -195,9 +195,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .size(11)
                     .font(INTER_MEDIUM)
                     .color(if app.dedup_permanent {
-                        AURORA_CORAL
+                        MUTED_CORAL
                     } else {
-                        AURORA_EMERALD
+                        MINT_SLATE
                     }),
                 )
                 .padding([6, 10])
@@ -208,7 +208,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     Element::from(
                         button(
                             row![
-                                icons::link(14.0, AURORA_CYAN),
+                                icons::link(14.0, SAGE_JADE),
                                 text(format!(
                                     "{} ({} · {})",
                                     l.t("Gộp Hardlink", "Hardlink Merge"),
@@ -222,7 +222,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .align_y(Alignment::Center),
                         )
                         .padding([7, 13])
-                        .style(theme::accent_soft_btn(AURORA_CYAN))
+                        .style(theme::accent_soft_btn(SAGE_JADE))
                         .on_press(Message::RequestDedupHardlink),
                     )
                 } else {
@@ -267,10 +267,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(format!("BLAKE3: {}…", &g.hash[..14.min(g.hash.len())]))
                             .size(10.5)
                             .font(MONO_MEDIUM)
-                            .color(AURORA_VIOLET)
+                            .color(SOFT_VIOLET)
                     )
                     .padding([2, 8])
-                    .style(theme::pill_badge_style(AURORA_VIOLET)),
+                    .style(theme::pill_badge_style(SOFT_VIOLET)),
                     text(g.files.first().map(|f| f.name.as_str()).unwrap_or(""))
                         .size(13)
                         .font(INTER_SEMIBOLD)
@@ -283,7 +283,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text(format!("-{}", format_bytes(g.wasted_bytes)))
                         .size(12.5)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_AMBER),
+                        .color(WARM_AMBER),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center);
@@ -291,7 +291,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let mut files_col = Column::new().spacing(4);
                 for f in &g.files {
                     let remove = app.dedup_remove_set.contains(&f.path);
-                    let badge_col = if remove { AURORA_CORAL } else { AURORA_EMERALD };
+                    let badge_col = if remove { MUTED_CORAL } else { MINT_SLATE };
 
                     // Main toggle button + SIBLING OpenInExplorer button (fixes nested button bug!)
                     let toggle_btn = button(
@@ -349,9 +349,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .width(Length::Fill)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(if remove {
-                            theme::with_alpha(AURORA_CORAL, 0.06)
+                            theme::with_alpha(MUTED_CORAL, 0.06)
                         } else {
-                            theme::with_alpha(AURORA_EMERALD, 0.05)
+                            theme::with_alpha(MINT_SLATE, 0.06)
                         })),
                         border: Border {
                             radius: border::Radius::from(8.0),
@@ -404,14 +404,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             page = page.push(
                 container(
                     column![
-                        icons::check(38.0, AURORA_EMERALD),
+                        icons::check(38.0, MINT_SLATE),
                         text(l.t(
                             "Không tìm thấy tệp trùng lặp nào!",
                             "Zero duplicate files found!"
                         ))
                         .size(14)
                         .font(INTER_SEMIBOLD)
-                        .color(AURORA_EMERALD),
+                        .color(MINT_SLATE),
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center),
@@ -484,7 +484,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
                     .style(|_| container::Style {
-                        background: Some(Background::Color(AURORA_VIOLET)),
+                        background: Some(Background::Color(SOFT_VIOLET)),
                         border: Border {
                             radius: border::Radius::from(999.0),
                             ..Default::default()
@@ -513,9 +513,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text(stage_label)
                         .size(16)
                         .font(INTER_SEMIBOLD)
-                        .color(AURORA_VIOLET),
+                        .color(SOFT_VIOLET),
                     bar,
-                    text(detail_txt).size(12.5).font(MONO_MEDIUM).color(AURORA_CYAN),
+                    text(detail_txt).size(12.5).font(MONO_MEDIUM).color(SAGE_JADE),
                 ]
                 .spacing(12)
                 .align_x(Alignment::Center),
@@ -529,7 +529,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         page = page.push(
             container(
                 column![
-                    icons::dedup(42.0, AURORA_VIOLET),
+                    icons::dedup(42.0, SOFT_VIOLET),
                     text(l.t(
                         "Thêm một hoặc nhiều thư mục rồi nhấn Bắt đầu quét BLAKE3",
                         "Add one or more folders and click Start BLAKE3 Scan"

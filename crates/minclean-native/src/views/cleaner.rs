@@ -2,8 +2,8 @@ use crate::app::{Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_count};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, SOFT_VIOLET, INTER_BOLD,
+    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use iced::border;
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
@@ -57,7 +57,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         },
         button(
             row![
-                icons::refresh(14.0, AURORA_CYAN),
+                icons::refresh(14.0, SAGE_JADE),
                 text(if app.cleaner_scanning {
                     l.t("Đang quét...", "Scanning...")
                 } else {
@@ -85,7 +85,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 text(format_bytes(total_reclaim))
                     .size(22)
                     .font(INTER_BOLD)
-                    .color(AURORA_EMERALD),
+                    .color(MINT_SLATE),
             ]
             .spacing(4)
         )
@@ -100,7 +100,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 text(format_bytes(selected_bytes))
                     .size(22)
                     .font(INTER_BOLD)
-                    .color(AURORA_CYAN),
+                    .color(SAGE_JADE),
             ]
             .spacing(4)
         )
@@ -113,9 +113,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     icons::shield(
                         14.0,
                         if app.cleaner_permanent {
-                            AURORA_CORAL
+                            MUTED_CORAL
                         } else {
-                            AURORA_EMERALD
+                            MINT_SLATE
                         }
                     ),
                     text(if app.cleaner_permanent {
@@ -126,9 +126,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .size(12)
                     .font(INTER_SEMIBOLD)
                     .color(if app.cleaner_permanent {
-                        AURORA_CORAL
+                        MUTED_CORAL
                     } else {
-                        AURORA_EMERALD
+                        MINT_SLATE
                     }),
                 ]
                 .spacing(6)
@@ -156,7 +156,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
     let gpu_notice = container(
         row![
-            icons::sparkles(14.0, AURORA_CYAN),
+            icons::sparkles(14.0, SAGE_JADE),
             text(l.t(
                 "Dọn GPU Shader Cache hoàn toàn an toàn; game có thể biên dịch lại shader nhẹ ở lần mở đầu tiên.",
                 "Clearing GPU shader caches is safe; games may briefly recompile shaders on next launch."
@@ -169,12 +169,12 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .padding([10, 14])
-    .style(theme::aurora_card_accent(AURORA_CYAN));
+    .style(theme::aurora_card_accent(SAGE_JADE));
 
     let body: Element<'_, Message> = if app.cleaner_targets.is_empty() {
         container(
             column![
-                icons::sparkles(42.0, AURORA_EMERALD),
+                icons::sparkles(42.0, MINT_SLATE),
                 text(if app.cleaner_scanning {
                     l.t(
                         "Đang quét cache Windows, GPU Shader & các trình duyệt...",
@@ -204,19 +204,19 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 CleanerCategory::Windows,
                 "HỆ THỐNG WINDOWS",
                 "WINDOWS SYSTEM",
-                AURORA_CYAN,
+                SAGE_JADE,
             ),
             (
                 CleanerCategory::GpuShader,
                 "GPU SHADER CACHES",
                 "GPU SHADER CACHES",
-                AURORA_EMERALD,
+                MINT_SLATE,
             ),
             (
                 CleanerCategory::AppBrowser,
                 "TRÌNH DUYỆT & ỨNG DỤNG DEV",
                 "BROWSERS & DEV APPS",
-                AURORA_VIOLET,
+                SOFT_VIOLET,
             ),
         ] {
             let group: Vec<_> = app
@@ -238,7 +238,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     && item.size_bytes > 0
                     && !item.access_denied;
                 let check_box = container(if checked {
-                    Element::from(icons::check(12.0, Color::from_rgb(0.02, 0.05, 0.08)))
+                    Element::from(icons::check(12.0, TEXT_ON_CTA))
                 } else {
                     space::horizontal().into()
                 })
@@ -248,13 +248,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .center_y(Length::Fixed(18.0))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if checked {
-                        AURORA_EMERALD
+                        MINT_SLATE
                     } else {
                         Color::from_rgba(1.0, 1.0, 1.0, 0.05)
                     })),
                     border: Border {
                         color: if checked {
-                            AURORA_EMERALD
+                            MINT_SLATE
                         } else {
                             theme::BORDER_SOFT
                         },
@@ -286,10 +286,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text("ADMIN")
                                 .size(9.5)
                                 .font(MONO_MEDIUM)
-                                .color(AURORA_AMBER),
+                                .color(WARM_AMBER),
                         )
                         .padding([1, 6])
-                        .style(theme::pill_badge_style(AURORA_AMBER)),
+                        .style(theme::pill_badge_style(WARM_AMBER)),
                     );
                 }
                 if item.safety == SafetyLevel::Caution {
@@ -298,10 +298,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text(l.t("CẨN TRỌNG", "CAUTION"))
                                 .size(9.5)
                                 .font(MONO_MEDIUM)
-                                .color(AURORA_CORAL),
+                                .color(MUTED_CORAL),
                         )
                         .padding([1, 6])
-                        .style(theme::pill_badge_style(AURORA_CORAL)),
+                        .style(theme::pill_badge_style(MUTED_CORAL)),
                     );
                 }
 
@@ -310,7 +310,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(l.t("Cần Admin", "Needs Admin"))
                             .size(12.5)
                             .font(INTER_SEMIBOLD)
-                            .color(AURORA_AMBER),
+                            .color(WARM_AMBER),
                         text(l.t("Bật MFT Turbo ở trên", "Elevate above"))
                             .size(10)
                             .color(TEXT_MUTED),
@@ -372,7 +372,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let trailing_action: Element<'_, Message> = if item.access_denied {
                     button(text(l.t("Nâng quyền", "Elevate")).size(11).font(INTER_MEDIUM))
                         .padding([6, 10])
-                        .style(theme::accent_soft_btn(AURORA_AMBER))
+                        .style(theme::accent_soft_btn(WARM_AMBER))
                         .on_press(Message::TriggerElevate)
                         .into()
                 } else if let Some(first_path) = item.paths.first() {
@@ -399,13 +399,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if checked {
-                        Color::from_rgba(0.11, 0.85, 0.62, 0.08)
+                        Color::from_rgba(0.133, 0.639, 0.455, 0.09)
                     } else {
                         theme::BG_CARD
                     })),
                     border: Border {
                         color: if checked {
-                            theme::with_alpha(AURORA_EMERALD, 0.42)
+                            theme::with_alpha(MINT_SLATE, 0.42)
                         } else {
                             theme::BORDER_SUBTLE
                         },
@@ -452,7 +452,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .on_press(Message::PreviewCleanSystem),
                 button(
                     row![
-                        icons::sparkles(15.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                        icons::sparkles(15.0, TEXT_ON_CTA),
                         text(format!(
                             "{} ({})",
                             l.t("Dọn mục đã chọn", "Clean Selected"),

@@ -1021,6 +1021,72 @@ pub fn sync_app_language(lang: Lang) {
     }
 }
 
+/// Atomically swaps `staged` into `target` using a `.bak` backup with automatic rollback
+/// so an existing installation is never left missing if AV or a file lock interrupts rename.
+fn replace_file_with_backup(staged: &Path, target: &Path, label: &str) -> Result<(), String> {
+    let mut backup_os = target.as_os_str().to_os_string();
+    backup_os.push(".bak");
+    let backup = PathBuf::from(backup_os);
+    let _ = fs::remove_file(&backup);
+
+    let mut backed_up = false;
+    if target.exists() {
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match fs::rename(target, &backup) {
+                Ok(()) => {
+                    backed_up = true;
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 4 {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            let _ = fs::remove_file(staged);
+            return Err(format!(
+                "Cannot back up existing {label} before swap (file may be in use): {e}"
+            ));
+        }
+    }
+
+    let mut swap_err = None;
+    for attempt in 0..5 {
+        match fs::rename(staged, target) {
+            Ok(()) => {
+                swap_err = None;
+                break;
+            }
+            Err(e) => {
+                swap_err = Some(e);
+                if attempt < 4 {
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+
+    if let Some(e) = swap_err {
+        if backed_up {
+            let _ = fs::rename(&backup, target);
+        }
+        let _ = fs::remove_file(staged);
+        return Err(format!(
+            "Cannot install {label} (rolled back previous binary): {e}"
+        ));
+    }
+
+    if backed_up {
+        let _ = fs::remove_file(&backup);
+    }
+    Ok(())
+}
+
 // === FULL INSTALL & UNINSTALL PIPELINES ===
 
 pub fn execute_install<F>(
@@ -1080,29 +1146,18 @@ where
         });
     })?;
 
-    // Stage 2: Atomic swap into MinClean.exe + write clean stripped Uninstall.exe (~1 MB)
+    // Stage 2: Atomic swap with .bak rollback into MinClean.exe + clean stripped Uninstall.exe (~1 MB)
     on_progress(ProgressUpdate {
         stage: InstallStage::WritingFiles,
         fraction: 0.74,
     });
 
-    if target_exe.exists() {
-        let _ = fs::remove_file(&target_exe);
-    }
-    fs::rename(&staged_exe, &target_exe).map_err(|e| {
-        let _ = fs::remove_file(&staged_exe);
-        format!("Cannot install MinClean.exe (file may be in use): {e}")
-    })?;
+    replace_file_with_backup(&staged_exe, &target_exe, "MinClean.exe")?;
 
     let staged_uninst = opts.install_dir.join("Uninstall.exe.staging");
+    let _ = fs::remove_file(&staged_uninst);
     sfx::write_stripped_uninstaller(self_exe, trailer, &staged_uninst)?;
-    if target_uninst.exists() {
-        let _ = fs::remove_file(&target_uninst);
-    }
-    fs::rename(&staged_uninst, &target_uninst).map_err(|e| {
-        let _ = fs::remove_file(&staged_uninst);
-        format!("Cannot install Uninstall.exe: {e}")
-    })?;
+    replace_file_with_backup(&staged_uninst, &target_uninst, "Uninstall.exe")?;
 
     on_progress(ProgressUpdate {
         stage: InstallStage::RegisteringWindows,
@@ -1149,7 +1204,7 @@ where
             root,
             uninst_key,
             Some("DisplayName"),
-            "MinClean (Studio Aurora Native)",
+            "MinClean",
         );
         let _ = reg_write_string(root, uninst_key, Some("Publisher"), "MinClean");
         let _ = reg_write_string(root, uninst_key, Some("DisplayVersion"), &trailer.version);
@@ -1186,7 +1241,7 @@ where
                 &target_exe,
                 "",
                 &opts.install_dir,
-                "MinClean — Studio Aurora Disk Analyzer & Cleaner",
+                "MinClean — Disk Intelligence & Cleaner",
             );
         } else {
             let _ = fs::remove_file(&lnk);
@@ -1202,7 +1257,7 @@ where
                 &target_exe,
                 "",
                 &opts.install_dir,
-                "MinClean — Studio Aurora Disk Analyzer & Cleaner",
+                "MinClean — Disk Intelligence & Cleaner",
             );
             let _ = create_shortcut(
                 &folder.join("Uninstall MinClean.lnk"),
@@ -1328,6 +1383,8 @@ pub fn execute_uninstall_worker(
     let _ = fs::remove_file(&target_exe);
     let _ = fs::remove_file(&target_uninst);
     let _ = fs::remove_file(install_dir.join("MinClean.exe.old"));
+    let _ = fs::remove_file(install_dir.join("MinClean.exe.bak"));
+    let _ = fs::remove_file(install_dir.join("Uninstall.exe.bak"));
     let _ = fs::remove_dir(install_dir);
 
     // Optional user data removal (%LOCALAPPDATA%\MinClean)
@@ -1380,5 +1437,37 @@ pub fn format_size_short(bytes: u64) -> String {
         format!("{:.0} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_file_with_backup_installs_upgrades_and_rolls_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("MinClean.exe");
+        let staged = tmp.path().join("MinClean.exe.staging");
+
+        // Fresh install when target does not yet exist
+        fs::write(&staged, b"v1-binary").unwrap();
+        replace_file_with_backup(&staged, &target, "MinClean.exe").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v1-binary");
+        assert!(!staged.exists());
+        assert!(!tmp.path().join("MinClean.exe.bak").exists());
+
+        // Upgrade swap replaces existing target and cleans up .bak
+        fs::write(&staged, b"v2-binary").unwrap();
+        replace_file_with_backup(&staged, &target, "MinClean.exe").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v2-binary");
+        assert!(!tmp.path().join("MinClean.exe.bak").exists());
+
+        // Rollback restores original target intact if staged file fails to rename
+        let missing_staged = tmp.path().join("does-not-exist.staging");
+        let err = replace_file_with_backup(&missing_staged, &target, "MinClean.exe").unwrap_err();
+        assert!(err.contains("rolled back"));
+        assert_eq!(fs::read(&target).unwrap(), b"v2-binary");
+        assert!(!tmp.path().join("MinClean.exe.bak").exists());
     }
 }

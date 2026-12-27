@@ -1,7 +1,7 @@
 use crate::i18n::{format_bytes, format_count, Lang};
 use crate::theme::{
-    aurora_ring_color, with_alpha, AURORA_AMBER, AURORA_CYAN, INTER_BOLD, INTER_MEDIUM,
-    MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    aurora_ring_color, with_alpha, INTER_BOLD, INTER_MEDIUM, MONO_MEDIUM, MUTED_CORAL, SAGE_JADE,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARM_AMBER,
 };
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Path, Stroke, Text};
@@ -28,7 +28,7 @@ pub enum SunburstEvent {
 /// so rank N ALWAYS has the exact same jewel tone in both views!
 pub fn branch_color_for_rank(rank: usize, is_dev: bool) -> Color {
     if is_dev {
-        AURORA_AMBER
+        WARM_AMBER
     } else {
         aurora_ring_color(rank)
     }
@@ -124,7 +124,7 @@ impl StudioSunburst {
                         .get(a.node_id as usize)
                         .map(|n| n.parent)
                         .unwrap_or(u32::MAX);
-                    let mut found = AURORA_CYAN;
+                    let mut found = SAGE_JADE;
                     let mut guard = 0;
                     while cur != u32::MAX
                         && cur != self.root_id
@@ -501,10 +501,14 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             (bytes as f64 / top_total as f64).clamp(0.02, 1.0) as f32
         };
 
-        let ring_color = if ring_ratio > 0.88 && self.hovered_id.is_none() && self.root_id == 0 {
-            crate::theme::AURORA_CORAL
+        let is_drive_critical = self.drive_total_bytes.is_some()
+            && ring_ratio > 0.88
+            && self.hovered_id.is_none()
+            && self.root_id == 0;
+        let ring_color = if is_drive_critical {
+            MUTED_CORAL
         } else {
-            AURORA_CYAN
+            SAGE_JADE
         };
         let progress_arc = build_arc_stroke_path(
             center,
@@ -561,7 +565,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         };
 
         let name_color = if (node.flags & FLAG_DEV_ARTIFACT) != 0 {
-            AURORA_AMBER
+            WARM_AMBER
         } else {
             TEXT_SECONDARY
         };
@@ -603,7 +607,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             overlay.fill_text(Text {
                 content: self.lang.t("↑ Lên cấp cha", "↑ Parent folder").to_string(),
                 position: Point::new(center.x, center.y + 44.0),
-                color: with_alpha(AURORA_CYAN, 0.82),
+                color: with_alpha(SAGE_JADE, 0.86),
                 size: iced::Pixels(10.5),
                 font: INTER_MEDIUM,
                 align_x: iced::widget::text::Alignment::Center,

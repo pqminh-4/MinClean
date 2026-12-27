@@ -2,9 +2,9 @@ use crate::ops::config::{InstallOptions, InstallScope};
 use crate::ops::win32_ops::{self, ExistingInstall, InstallStage};
 use crate::ui::canvas::{Canvas, FontKind, RenderAssets, UiRect};
 use crate::ui::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, AURORA_VIOLET, BG_CARD,
-    BG_CARD_HOVER, BG_HERO, BG_INPUT, BG_MIDNIGHT, BG_PANEL, BORDER_SOFT, BORDER_SUBTLE,
-    TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, BG_CARD, BG_CARD_HOVER, BG_HERO, BG_INPUT, BG_MIDNIGHT, BG_PANEL, BORDER_SOFT,
+    BORDER_SUBTLE, MINT_SLATE, MUTED_CORAL, SAGE_JADE, SAGE_JADE_DEEP, SOFT_VIOLET, TEXT_DARK,
+    TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY, WARM_AMBER,
 };
 
 pub const INSTALLER_W: u32 = 760;
@@ -94,15 +94,15 @@ pub fn render_installer(
     // Subtle vertical divider between Left Hero and Right Config Panel
     canvas.fill_rect(HERO_W, 0.0, 1.0, h, BORDER_SUBTLE);
 
-    // 2. Calm 2-tone diagonal ambient wash on Left Hero column (zero neon radial blobs)
+    // 2. Calm 2-tone diagonal ambient wash on Left Hero column (Sage Jade -> Mint Slate)
     canvas.fill_rounded_rect_gradient(
         0.0,
         0.0,
         HERO_W,
         h,
         0.0,
-        [20, 32, 28, 255],
-        [16, 22, 26, 255],
+        [20, 31, 27, 255],
+        [18, 25, 25, 255],
     );
 
     // Subtle top accent hairline inset cleanly inside Win11 rounded corners
@@ -110,10 +110,10 @@ pub fn render_installer(
         12.0,
         0.0,
         w - 24.0,
-        2.0,
+        1.5,
         1.0,
-        theme::with_alpha(AURORA_EMERALD, 175),
-        theme::with_alpha(AURORA_CYAN, 175),
+        theme::with_alpha(SAGE_JADE, 155),
+        theme::with_alpha(MINT_SLATE, 130),
     );
 
     // 3. Top bar controls (draggable + VI/EN pill + Minimize + Close)
@@ -123,10 +123,10 @@ pub fn render_installer(
     ));
 
     // Subtle brand status label top-left
-    canvas.fill_circle(22.0, 20.0, 3.5, AURORA_EMERALD);
+    canvas.fill_circle(22.0, 20.0, 3.5, SAGE_JADE);
     canvas.draw_text(
         assets,
-        "STUDIO AURORA SETUP",
+        "MINCLEAN SETUP",
         33.0,
         14.0,
         10.0,
@@ -153,7 +153,7 @@ pub fn render_installer(
         11.0,
         1.0,
         if lang_hov {
-            theme::with_alpha(AURORA_CYAN, 140)
+            theme::with_alpha(SAGE_JADE, 140)
         } else {
             BORDER_SOFT
         },
@@ -165,7 +165,7 @@ pub fn render_installer(
         lang_rect.y + 5.5,
         10.0,
         FontKind::Mono,
-        if lang_hov { AURORA_CYAN } else { TEXT_SECONDARY },
+        if lang_hov { SAGE_JADE } else { TEXT_SECONDARY },
     );
     hits.push((lang_rect, InstallerHit::LangToggle));
 
@@ -201,7 +201,7 @@ pub fn render_installer(
             close_rect.w,
             close_rect.h,
             6.0,
-            theme::with_alpha(AURORA_CORAL, 195),
+            theme::with_alpha(MUTED_CORAL, 195),
         );
     }
     canvas.draw_icon_close(
@@ -231,7 +231,7 @@ pub fn render_installer(
         icon_box,
         icon_box,
         18.0,
-        [15, 22, 38, 240],
+        BG_CARD,
     );
     canvas.stroke_rounded_rect(
         icon_x,
@@ -240,8 +240,9 @@ pub fn render_installer(
         icon_box,
         18.0,
         1.2,
-        theme::with_alpha(AURORA_CYAN, 110),
+        theme::with_alpha(SAGE_JADE, 110),
     );
+    canvas.draw_top_specular_hairline(icon_x, icon_y, icon_box, 18.0);
     canvas.draw_app_icon(assets, icon_x + 9.0, icon_y + 9.0, icon_box - 18.0);
 
     // Title + Version pill
@@ -264,7 +265,7 @@ pub fn render_installer(
         ver_w,
         20.0,
         10.0,
-        theme::with_alpha(AURORA_CYAN, 28),
+        theme::with_alpha(SAGE_JADE, 28),
     );
     canvas.stroke_rounded_rect(
         ver_x,
@@ -273,7 +274,7 @@ pub fn render_installer(
         20.0,
         10.0,
         1.0,
-        theme::with_alpha(AURORA_CYAN, 95),
+        theme::with_alpha(SAGE_JADE, 95),
     );
     canvas.draw_text_centered(
         assets,
@@ -282,7 +283,7 @@ pub fn render_installer(
         186.5,
         11.0,
         FontKind::Mono,
-        AURORA_CYAN,
+        SAGE_JADE,
     );
 
     canvas.draw_text_centered(
@@ -300,19 +301,19 @@ pub fn render_installer(
         (
             l.t("Quét ổ đĩa NTFS 1 giây", "1-Second NTFS MFT Scan"),
             l.t("Đọc trực tiếp $MFT · Biểu đồ GPU", "Direct $MFT · GPU Sunburst"),
-            AURORA_CYAN,
+            SAGE_JADE,
             0,
         ),
         (
             l.t("Dọn rác & Dev Hygiene", "Safe System & Dev Cleaner"),
             l.t("Windows, GPU, node_modules, target", "Windows, GPU, build artifacts"),
-            AURORA_EMERALD,
+            MINT_SLATE,
             1,
         ),
         (
             l.t("Cập nhật chữ ký số Ed25519", "Ed25519 Signed Updates"),
             l.t("Xác thực BLAKE3 · Chống hạ cấp", "BLAKE3 verified · Anti-downgrade"),
-            AURORA_VIOLET,
+            SOFT_VIOLET,
             2,
         ),
     ];
@@ -358,7 +359,7 @@ pub fn render_installer(
 
     // Bottom Pure Rust badge
     let foot_y = h - 38.0;
-    canvas.fill_rounded_rect(24.0, foot_y, HERO_W - 48.0, 24.0, 7.0, [14, 19, 32, 230]);
+    canvas.fill_rounded_rect(24.0, foot_y, HERO_W - 48.0, 24.0, 7.0, BG_INPUT);
     canvas.stroke_rounded_rect(24.0, foot_y, HERO_W - 48.0, 24.0, 7.0, 1.0, BORDER_SUBTLE);
     canvas.draw_text_centered(
         assets,
@@ -418,7 +419,7 @@ fn render_ready_panel(
             pw,
             banner_h,
             8.0,
-            theme::with_alpha(AURORA_EMERALD, 24),
+            theme::with_alpha(MINT_SLATE, 24),
         );
         canvas.stroke_rounded_rect(
             px,
@@ -427,9 +428,9 @@ fn render_ready_panel(
             banner_h,
             8.0,
             1.0,
-            theme::with_alpha(AURORA_EMERALD, 90),
+            theme::with_alpha(MINT_SLATE, 90),
         );
-        canvas.fill_circle(px + 13.0, y + banner_h * 0.5, 3.5, AURORA_EMERALD);
+        canvas.fill_circle(px + 13.0, y + banner_h * 0.5, 3.5, MINT_SLATE);
         let msg = match &ex.version {
             Some(old_v) if old_v == &st.version => format!(
                 "{} v{old_v} — {}",
@@ -457,7 +458,7 @@ fn render_ready_panel(
             pw - 32.0,
             11.2,
             FontKind::SemiBold,
-            AURORA_EMERALD,
+            MINT_SLATE,
         );
         y += banner_h + 12.0;
     } else {
@@ -502,7 +503,7 @@ fn render_ready_panel(
             user_r.w,
             user_r.h,
             7.0,
-            theme::with_alpha(AURORA_CYAN, 36),
+            theme::with_alpha(SAGE_JADE, 36),
         );
         canvas.stroke_rounded_rect(
             user_r.x,
@@ -511,7 +512,7 @@ fn render_ready_panel(
             user_r.h,
             7.0,
             1.0,
-            theme::with_alpha(AURORA_CYAN, 130),
+            theme::with_alpha(SAGE_JADE, 130),
         );
     } else if user_hov {
         canvas.fill_rounded_rect(user_r.x, user_r.y, user_r.w, user_r.h, 7.0, BG_CARD_HOVER);
@@ -528,7 +529,7 @@ fn render_ready_panel(
             FontKind::Regular
         },
         if user_active {
-            AURORA_CYAN
+            SAGE_JADE
         } else {
             TEXT_SECONDARY
         },
@@ -544,7 +545,7 @@ fn render_ready_panel(
             all_r.w,
             all_r.h,
             7.0,
-            theme::with_alpha(AURORA_AMBER, 34),
+            theme::with_alpha(WARM_AMBER, 34),
         );
         canvas.stroke_rounded_rect(
             all_r.x,
@@ -553,7 +554,7 @@ fn render_ready_panel(
             all_r.h,
             7.0,
             1.0,
-            theme::with_alpha(AURORA_AMBER, 135),
+            theme::with_alpha(WARM_AMBER, 135),
         );
     } else if all_hov {
         canvas.fill_rounded_rect(all_r.x, all_r.y, all_r.w, all_r.h, 7.0, BG_CARD_HOVER);
@@ -574,7 +575,7 @@ fn render_ready_panel(
         icon_start + 5.0,
         all_r.y + all_r.h * 0.5,
         11.5,
-        if all_active { AURORA_AMBER } else { TEXT_MUTED },
+        if all_active { WARM_AMBER } else { TEXT_MUTED },
     );
     canvas.draw_text(
         assets,
@@ -588,7 +589,7 @@ fn render_ready_panel(
             FontKind::Regular
         },
         if all_active {
-            AURORA_AMBER
+            WARM_AMBER
         } else {
             TEXT_SECONDARY
         },
@@ -645,7 +646,7 @@ fn render_ready_panel(
         8.0,
         1.0,
         if browse_hov {
-            theme::with_alpha(AURORA_CYAN, 130)
+            theme::with_alpha(SAGE_JADE, 130)
         } else {
             BORDER_SOFT
         },
@@ -655,7 +656,7 @@ fn render_ready_panel(
         browse_r.y + browse_r.h * 0.5,
         12.0,
         if browse_hov {
-            AURORA_CYAN
+            SAGE_JADE
         } else {
             TEXT_SECONDARY
         },
@@ -691,7 +692,7 @@ fn render_ready_panel(
     let space_color = if st.has_enough_space() {
         TEXT_MUTED
     } else {
-        AURORA_CORAL
+        MUTED_CORAL
     };
     canvas.draw_text(
         assets,
@@ -747,6 +748,7 @@ fn render_ready_panel(
     let card_h = row_h * toggles.len() as f32;
     canvas.fill_rounded_rect(px, y, pw, card_h, 10.0, BG_CARD);
     canvas.stroke_rounded_rect(px, y, pw, card_h, 10.0, 1.0, BORDER_SUBTLE);
+    canvas.draw_top_specular_hairline(px, y, pw, 10.0);
 
     for (idx, (label, is_on, hit_id)) in toggles.into_iter().enumerate() {
         let ry = y + idx as f32 * row_h;
@@ -825,24 +827,24 @@ fn render_ready_panel(
     let cta_hov = cta_enabled && st.hovered == Some(InstallerHit::PrimaryAction);
 
     if cta_enabled {
-        canvas.fill_radial_glow(
-            cta_r.x + cta_r.w * 0.5,
-            cta_r.y + cta_r.h * 0.5,
-            92.0,
-            AURORA_EMERALD,
-            if cta_hov { 64 } else { 38 },
+        let (top_c, bot_c) = if cta_hov {
+            ([41, 180, 130, 255], [30, 151, 107, 255])
+        } else {
+            (SAGE_JADE, SAGE_JADE_DEEP)
+        };
+        canvas.fill_rounded_rect_vertical_gradient(
+            cta_r.x, cta_r.y, cta_r.w, cta_r.h, 9.0, top_c, bot_c,
         );
-        let c0 = if cta_hov {
-            [52, 232, 175, 255]
-        } else {
-            AURORA_EMERALD
-        };
-        let c1 = if cta_hov {
-            [74, 215, 255, 255]
-        } else {
-            AURORA_CYAN
-        };
-        canvas.fill_rounded_rect_gradient(cta_r.x, cta_r.y, cta_r.w, cta_r.h, 9.0, c0, c1);
+        canvas.stroke_rounded_rect(
+            cta_r.x,
+            cta_r.y,
+            cta_r.w,
+            cta_r.h,
+            9.0,
+            1.0,
+            [255, 255, 255, 48],
+        );
+        canvas.draw_top_specular_hairline(cta_r.x, cta_r.y, cta_r.w, 9.0);
     } else {
         canvas.fill_rounded_rect(cta_r.x, cta_r.y, cta_r.w, cta_r.h, 9.0, BG_CARD);
         canvas.stroke_rounded_rect(cta_r.x, cta_r.y, cta_r.w, cta_r.h, 9.0, 1.0, BORDER_SUBTLE);
@@ -854,7 +856,7 @@ fn render_ready_panel(
         None if st.existing.is_some() => l.t("Cập nhật ngay", "Update Now"),
         None => l.t("Cài đặt ngay", "Install Now"),
     };
-    let text_c = if cta_enabled { TEXT_DARK } else { TEXT_MUTED };
+    let text_c = if cta_enabled { TEXT_ON_CTA } else { TEXT_MUTED };
     let tw = canvas.measure_text(assets, cta_label, 13.0, FontKind::SemiBold);
     let extra = if st.needs_uac { 34.0 } else { 18.0 };
     let start_x = cta_r.x + (cta_r.w - (tw + extra)) * 0.5;
@@ -891,7 +893,6 @@ fn render_running_lock_panel(
     let card_y = 112.0;
     let card_h = 205.0;
 
-    canvas.fill_radial_glow(px + pw * 0.5, card_y + 42.0, 110.0, AURORA_AMBER, 34);
     canvas.fill_rounded_rect(px, card_y, pw, card_h, 12.0, BG_CARD);
     canvas.stroke_rounded_rect(
         px,
@@ -900,14 +901,15 @@ fn render_running_lock_panel(
         card_h,
         12.0,
         1.0,
-        theme::with_alpha(AURORA_AMBER, 110),
+        theme::with_alpha(WARM_AMBER, 110),
     );
+    canvas.draw_top_specular_hairline(px, card_y, pw, 12.0);
 
     canvas.fill_circle(
         px + 34.0,
         card_y + 38.0,
         16.0,
-        theme::with_alpha(AURORA_AMBER, 34),
+        theme::with_alpha(WARM_AMBER, 34),
     );
     canvas.draw_text_centered(
         assets,
@@ -916,7 +918,7 @@ fn render_running_lock_panel(
         card_y + 28.0,
         17.0,
         FontKind::SemiBold,
-        AURORA_AMBER,
+        WARM_AMBER,
     );
 
     canvas.draw_text(
@@ -979,18 +981,14 @@ fn render_running_lock_panel(
 
     let close_cta = UiRect::new(px + pw - 238.0, foot_y, 238.0, 36.0);
     let cta_hov = st.hovered == Some(InstallerHit::CloseRunningAndContinue);
-    canvas.fill_rounded_rect_gradient(
+    canvas.fill_rounded_rect_vertical_gradient(
         close_cta.x,
         close_cta.y,
         close_cta.w,
         close_cta.h,
         9.0,
-        if cta_hov {
-            [255, 192, 85, 255]
-        } else {
-            AURORA_AMBER
-        },
-        AURORA_EMERALD,
+        if cta_hov { [238, 178, 84, 255] } else { WARM_AMBER },
+        [198, 138, 52, 255],
     );
     canvas.draw_text_centered(
         assets,
@@ -1035,7 +1033,7 @@ fn render_installing_panel(
         y + 1.0,
         18.0,
         FontKind::Mono,
-        AURORA_CYAN,
+        SAGE_JADE,
     );
 
     canvas.draw_text_ellipsis(
@@ -1064,8 +1062,8 @@ fn render_installing_panel(
         (
             InstallStage::WritingFiles,
             l.t(
-                "Cài đặt chương trình & Studio Aurora Uninstaller",
-                "Installing application & Studio Aurora Uninstaller",
+                "Cài đặt chương trình & MinClean Uninstaller",
+                "Installing application & MinClean Uninstaller",
             ),
         ),
         (
@@ -1088,6 +1086,7 @@ fn render_installing_panel(
     let card_h = row_h * steps.len() as f32;
     canvas.fill_rounded_rect(px, card_y, pw, card_h, 12.0, BG_CARD);
     canvas.stroke_rounded_rect(px, card_y, pw, card_h, 12.0, 1.0, BORDER_SUBTLE);
+    canvas.draw_top_specular_hairline(px, card_y, pw, 12.0);
 
     let stage_rank = |s: InstallStage| -> u8 {
         match s {
@@ -1109,16 +1108,21 @@ fn render_installing_panel(
         let cx = px + 24.0;
         let cy = ry + row_h * 0.5;
         let (dot_col, txt_col) = if cur_rank > r {
-            canvas.fill_circle(cx, cy, 9.0, theme::with_alpha(AURORA_EMERALD, 36));
-            canvas.draw_icon_check(cx, cy, 9.0, AURORA_EMERALD);
-            (AURORA_EMERALD, TEXT_PRIMARY)
+            canvas.fill_circle(cx, cy, 9.0, theme::with_alpha(SAGE_JADE, 36));
+            canvas.draw_icon_check(cx, cy, 9.0, SAGE_JADE);
+            (SAGE_JADE, TEXT_PRIMARY)
         } else if cur_rank == r {
             let pulse = (st.anim_time * 4.0).sin() * 0.5 + 0.5;
-            canvas.fill_radial_glow(cx, cy, 14.0, AURORA_CYAN, (45.0 + pulse * 40.0) as u8);
-            canvas.fill_circle(cx, cy, 5.0, AURORA_CYAN);
-            (AURORA_CYAN, TEXT_PRIMARY)
+            canvas.fill_circle(
+                cx,
+                cy,
+                8.0 + pulse * 1.5,
+                theme::with_alpha(SAGE_JADE, (28.0 + pulse * 24.0) as u8),
+            );
+            canvas.fill_circle(cx, cy, 4.5, SAGE_JADE);
+            (SAGE_JADE, TEXT_PRIMARY)
         } else {
-            canvas.fill_circle(cx, cy, 4.0, [52, 62, 84, 255]);
+            canvas.fill_circle(cx, cy, 4.0, [60, 72, 69, 255]);
             (TEXT_MUTED, TEXT_MUTED)
         };
         let _ = dot_col;
@@ -1151,8 +1155,7 @@ fn render_done_panel(
     let l = st.opts.lang;
     let cx = px + pw * 0.5;
 
-    canvas.fill_radial_glow(cx, 126.0, 95.0, AURORA_EMERALD, 52);
-    canvas.fill_circle(cx, 126.0, 30.0, theme::with_alpha(AURORA_EMERALD, 34));
+    canvas.fill_circle(cx, 126.0, 30.0, theme::with_alpha(SAGE_JADE, 30));
     canvas.stroke_rounded_rect(
         cx - 30.0,
         96.0,
@@ -1160,9 +1163,9 @@ fn render_done_panel(
         60.0,
         30.0,
         1.5,
-        theme::with_alpha(AURORA_EMERALD, 160),
+        theme::with_alpha(SAGE_JADE, 150),
     );
-    canvas.draw_icon_check(cx, 126.0, 24.0, AURORA_EMERALD);
+    canvas.draw_icon_check(cx, 126.0, 24.0, SAGE_JADE);
 
     canvas.draw_text_centered(
         assets,
@@ -1176,8 +1179,8 @@ fn render_done_panel(
     canvas.draw_text_centered(
         assets,
         l.t(
-            "MinClean Studio Aurora đã sẵn sàng sử dụng trên máy của bạn.",
-            "MinClean Studio Aurora is ready to launch on your PC.",
+            "MinClean đã sẵn sàng sử dụng trên máy của bạn.",
+            "MinClean is ready to launch on your PC.",
         ),
         cx,
         202.0,
@@ -1252,22 +1255,30 @@ fn render_done_panel(
 
     let launch_r = UiRect::new(px + pw - 208.0, foot_y, 208.0, 36.0);
     let launch_hov = st.hovered == Some(InstallerHit::LaunchNow);
-    canvas.fill_radial_glow(
-        launch_r.x + launch_r.w * 0.5,
-        launch_r.y + launch_r.h * 0.5,
-        96.0,
-        AURORA_EMERALD,
-        if launch_hov { 66 } else { 42 },
-    );
-    canvas.fill_rounded_rect_gradient(
+    let (l_top, l_bot) = if launch_hov {
+        ([41, 180, 130, 255], [30, 151, 107, 255])
+    } else {
+        (SAGE_JADE, SAGE_JADE_DEEP)
+    };
+    canvas.fill_rounded_rect_vertical_gradient(
         launch_r.x,
         launch_r.y,
         launch_r.w,
         launch_r.h,
         9.0,
-        AURORA_EMERALD,
-        AURORA_CYAN,
+        l_top,
+        l_bot,
     );
+    canvas.stroke_rounded_rect(
+        launch_r.x,
+        launch_r.y,
+        launch_r.w,
+        launch_r.h,
+        9.0,
+        1.0,
+        [255, 255, 255, 48],
+    );
+    canvas.draw_top_specular_hairline(launch_r.x, launch_r.y, launch_r.w, 9.0);
     canvas.draw_text_centered(
         assets,
         l.t("Mở MinClean ngay →", "Launch MinClean →"),
@@ -1275,7 +1286,7 @@ fn render_done_panel(
         launch_r.y + 10.5,
         13.0,
         FontKind::SemiBold,
-        TEXT_DARK,
+        TEXT_ON_CTA,
     );
     hits.push((launch_r, InstallerHit::LaunchNow));
 }
@@ -1295,7 +1306,6 @@ fn render_error_panel(
     let card_y = 112.0;
     let card_h = 200.0;
 
-    canvas.fill_radial_glow(px + pw * 0.5, card_y + 42.0, 110.0, AURORA_CORAL, 34);
     canvas.fill_rounded_rect(px, card_y, pw, card_h, 12.0, BG_CARD);
     canvas.stroke_rounded_rect(
         px,
@@ -1304,16 +1314,17 @@ fn render_error_panel(
         card_h,
         12.0,
         1.0,
-        theme::with_alpha(AURORA_CORAL, 125),
+        theme::with_alpha(MUTED_CORAL, 125),
     );
+    canvas.draw_top_specular_hairline(px, card_y, pw, 12.0);
 
     canvas.fill_circle(
         px + 34.0,
         card_y + 38.0,
         16.0,
-        theme::with_alpha(AURORA_CORAL, 36),
+        theme::with_alpha(MUTED_CORAL, 36),
     );
-    canvas.draw_icon_close(px + 34.0, card_y + 38.0, 6.0, AURORA_CORAL);
+    canvas.draw_icon_close(px + 34.0, card_y + 38.0, 6.0, MUTED_CORAL);
 
     canvas.draw_text(
         assets,
@@ -1322,7 +1333,7 @@ fn render_error_panel(
         card_y + 24.0,
         15.5,
         FontKind::SemiBold,
-        AURORA_CORAL,
+        MUTED_CORAL,
     );
     canvas.draw_text(
         assets,
@@ -1382,9 +1393,9 @@ fn render_error_panel(
         retry_r.h,
         9.0,
         if retry_hov {
-            theme::with_alpha(AURORA_CYAN, 52)
+            theme::with_alpha(SAGE_JADE, 52)
         } else {
-            theme::with_alpha(AURORA_CYAN, 32)
+            theme::with_alpha(SAGE_JADE, 32)
         },
     );
     canvas.stroke_rounded_rect(
@@ -1394,7 +1405,7 @@ fn render_error_panel(
         retry_r.h,
         9.0,
         1.0,
-        theme::with_alpha(AURORA_CYAN, 150),
+        theme::with_alpha(SAGE_JADE, 150),
     );
     canvas.draw_text_centered(
         assets,
@@ -1403,7 +1414,7 @@ fn render_error_panel(
         retry_r.y + 10.5,
         12.5,
         FontKind::SemiBold,
-        AURORA_CYAN,
+        SAGE_JADE,
     );
     hits.push((retry_r, InstallerHit::Retry));
 }

@@ -1,9 +1,8 @@
 use crate::ops::config::{InstallScope, Lang};
 use crate::ui::canvas::{Canvas, FontKind, RenderAssets, UiRect};
 use crate::ui::theme::{
-    self, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, BG_CARD, BG_CARD_HOVER,
-    BG_MIDNIGHT, BG_PANEL, BORDER_SOFT, BORDER_SUBTLE, TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    self, BG_CARD, BG_CARD_HOVER, BG_MIDNIGHT, BG_PANEL, BORDER_SOFT, BORDER_SUBTLE, MUTED_CORAL,
+    SAGE_JADE, SAGE_JADE_DEEP, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use std::path::PathBuf;
 
@@ -62,7 +61,7 @@ pub fn render_uninstaller(
         UiRect::new(0.0, 0.0, w - 148.0, TOPBAR_H),
         UninstallerHit::DragBar,
     ));
-    canvas.fill_circle(22.0, 21.0, 3.5, AURORA_CORAL);
+    canvas.fill_circle(22.0, 21.0, 3.5, MUTED_CORAL);
     canvas.draw_text(
         assets,
         "MINCLEAN UNINSTALLER",
@@ -92,7 +91,7 @@ pub fn render_uninstaller(
         lang_r.y + 5.5,
         10.0,
         FontKind::Mono,
-        if lang_hov { AURORA_CYAN } else { TEXT_SECONDARY },
+        if lang_hov { SAGE_JADE } else { TEXT_SECONDARY },
     );
     hits.push((lang_r, UninstallerHit::LangToggle));
 
@@ -121,7 +120,7 @@ pub fn render_uninstaller(
             close_r.w,
             close_r.h,
             6.0,
-            theme::with_alpha(AURORA_CORAL, 195),
+            theme::with_alpha(MUTED_CORAL, 195),
         );
     }
     canvas.draw_icon_close(
@@ -164,7 +163,7 @@ pub fn render_uninstaller(
                 st.version
                     .as_ref()
                     .map(|v| format!("v{v}"))
-                    .unwrap_or_else(|| "Studio Aurora Native".to_string()),
+                    .unwrap_or_else(|| "Pure Rust Native".to_string()),
                 match st.scope {
                     InstallScope::CurrentUser => l.t("Chỉ mình tôi (HKCU)", "Current User (HKCU)"),
                     InstallScope::AllUsers => l.t("Mọi người dùng (HKLM)", "All Users (HKLM)"),
@@ -184,6 +183,7 @@ pub fn render_uninstaller(
             let info_y = 120.0;
             canvas.fill_rounded_rect(px, info_y, pw, 74.0, 10.0, BG_CARD);
             canvas.stroke_rounded_rect(px, info_y, pw, 74.0, 10.0, 1.0, BORDER_SUBTLE);
+            canvas.draw_top_specular_hairline(px, info_y, pw, 10.0);
             canvas.draw_text(
                 assets,
                 l.t("THƯ MỤC SẼ GỠ BỎ", "INSTALLATION DIRECTORY"),
@@ -236,7 +236,7 @@ pub fn render_uninstaller(
                 10.0,
                 1.0,
                 if st.purge_data {
-                    theme::with_alpha(AURORA_CORAL, 125)
+                    theme::with_alpha(MUTED_CORAL, 125)
                 } else {
                     BORDER_SUBTLE
                 },
@@ -252,7 +252,7 @@ pub fn render_uninstaller(
                 12.5,
                 FontKind::SemiBold,
                 if st.purge_data {
-                    AURORA_CORAL
+                    MUTED_CORAL
                 } else {
                     TEXT_PRIMARY
                 },
@@ -308,26 +308,24 @@ pub fn render_uninstaller(
             let del_w = 186.0;
             let del_r = UiRect::new(px + pw - del_w, foot_y, del_w, 36.0);
             let del_hov = st.hovered == Some(UninstallerHit::ConfirmUninstall);
-            canvas.fill_radial_glow(
-                del_r.x + del_r.w * 0.5,
-                del_r.y + del_r.h * 0.5,
-                84.0,
-                AURORA_CORAL,
-                if del_hov { 62 } else { 36 },
-            );
-            canvas.fill_rounded_rect_gradient(
+            canvas.fill_rounded_rect_vertical_gradient(
                 del_r.x,
                 del_r.y,
                 del_r.w,
                 del_r.h,
                 9.0,
                 if del_hov {
-                    [255, 110, 138, 255]
+                    [235, 92, 110, 255]
                 } else {
-                    AURORA_CORAL
+                    [220, 78, 96, 255]
                 },
-                [225, 62, 108, 255],
+                if del_hov {
+                    [212, 69, 88, 255]
+                } else {
+                    [196, 60, 78, 255]
+                },
             );
+            canvas.draw_top_specular_hairline(del_r.x, del_r.y, del_r.w, 9.0);
 
             let del_txt = l.t("Gỡ cài đặt", "Uninstall");
             let tw = canvas.measure_text(assets, del_txt, 13.0, FontKind::SemiBold);
@@ -374,9 +372,17 @@ pub fn render_uninstaller(
         }
         UninstallerScreen::Done => {
             let cx = w * 0.5;
-            canvas.fill_radial_glow(cx, 126.0, 92.0, AURORA_EMERALD, 48);
-            canvas.fill_circle(cx, 126.0, 28.0, theme::with_alpha(AURORA_EMERALD, 34));
-            canvas.draw_icon_check(cx, 126.0, 22.0, AURORA_EMERALD);
+            canvas.fill_circle(cx, 126.0, 28.0, theme::with_alpha(SAGE_JADE, 30));
+            canvas.stroke_rounded_rect(
+                cx - 28.0,
+                98.0,
+                56.0,
+                56.0,
+                28.0,
+                1.5,
+                theme::with_alpha(SAGE_JADE, 145),
+            );
+            canvas.draw_icon_check(cx, 126.0, 22.0, SAGE_JADE);
 
             canvas.draw_text_centered(
                 assets,
@@ -401,15 +407,25 @@ pub fn render_uninstaller(
             );
 
             let done_r = UiRect::new(cx - 84.0, h - 72.0, 168.0, 36.0);
-            canvas.fill_rounded_rect_gradient(
+            let done_hov = st.hovered == Some(UninstallerHit::Finish);
+            let (f_top, f_bot) = if done_hov {
+                ([41, 180, 130, 255], [30, 151, 107, 255])
+            } else {
+                (SAGE_JADE, SAGE_JADE_DEEP)
+            };
+            canvas.fill_rounded_rect_vertical_gradient(
+                done_r.x, done_r.y, done_r.w, done_r.h, 9.0, f_top, f_bot,
+            );
+            canvas.stroke_rounded_rect(
                 done_r.x,
                 done_r.y,
                 done_r.w,
                 done_r.h,
                 9.0,
-                AURORA_EMERALD,
-                AURORA_CYAN,
+                1.0,
+                [255, 255, 255, 48],
             );
+            canvas.draw_top_specular_hairline(done_r.x, done_r.y, done_r.w, 9.0);
             canvas.draw_text_centered(
                 assets,
                 l.t("Hoàn tất", "Finish"),
@@ -417,7 +433,7 @@ pub fn render_uninstaller(
                 done_r.y + 10.5,
                 13.0,
                 FontKind::SemiBold,
-                TEXT_DARK,
+                TEXT_ON_CTA,
             );
             hits.push((done_r, UninstallerHit::Finish));
         }
@@ -429,7 +445,7 @@ pub fn render_uninstaller(
                 96.0,
                 17.0,
                 FontKind::SemiBold,
-                AURORA_CORAL,
+                MUTED_CORAL,
             );
             canvas.draw_text_wrapped(
                 assets,

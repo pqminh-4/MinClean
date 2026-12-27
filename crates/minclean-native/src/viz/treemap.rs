@@ -1,7 +1,7 @@
 use crate::i18n::format_bytes;
 use crate::theme::{
-    category_color, with_alpha, AURORA_AMBER, AURORA_CYAN, INTER_MEDIUM, INTER_SEMIBOLD,
-    MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    category_color, with_alpha, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, SAGE_JADE, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, WARM_AMBER,
 };
 use iced::border;
 use iced::mouse;
@@ -184,7 +184,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     frame.fill(
                         &box_path,
                         if is_dev {
-                            with_alpha(AURORA_AMBER, 0.10)
+                            with_alpha(WARM_AMBER, 0.10)
                         } else {
                             Color::from_rgba(0.095, 0.122, 0.118, 0.86)
                         },
@@ -193,7 +193,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         &box_path,
                         Stroke::default()
                             .with_color(if is_dev {
-                                with_alpha(AURORA_AMBER, 0.45)
+                                with_alpha(WARM_AMBER, 0.45)
                             } else {
                                 Color::from_rgba(1.0, 1.0, 1.0, 0.11)
                             })
@@ -224,7 +224,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         frame.fill_text(Text {
                             content: clipped,
                             position: Point::new(origin.x + 7.0, origin.y + 8.5),
-                            color: if is_dev { AURORA_AMBER } else { TEXT_SECONDARY },
+                            color: if is_dev { WARM_AMBER } else { TEXT_SECONDARY },
                             size: iced::Pixels(10.5),
                             font: INTER_SEMIBOLD,
                             align_y: Alignment::Center.into(),
@@ -235,7 +235,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 }
 
                 let base = if is_dev {
-                    AURORA_AMBER
+                    WARM_AMBER
                 } else {
                     category_color(r.category)
                 };
@@ -328,10 +328,10 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 let radius = border::Radius::from(if is_container { 8.0 } else { 6.0 });
                 let box_path = Path::rounded_rectangle(origin, Size::new(w, h), radius);
 
-                overlay.fill(&box_path, with_alpha(AURORA_CYAN, 0.16));
+                overlay.fill(&box_path, with_alpha(SAGE_JADE, 0.16));
                 overlay.stroke(
                     &box_path,
-                    Stroke::default().with_color(AURORA_CYAN).with_width(2.0),
+                    Stroke::default().with_color(SAGE_JADE).with_width(2.0),
                 );
 
                 // Floating glass tooltip for any hovered tile (especially helpful for small/nested tiles!)
@@ -375,7 +375,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     overlay.stroke(
                         &tip_path,
                         Stroke::default()
-                            .with_color(with_alpha(AURORA_CYAN, 0.55))
+                            .with_color(with_alpha(SAGE_JADE, 0.55))
                             .with_width(1.1),
                     );
                     overlay.fill_text(Text {

@@ -46,10 +46,10 @@ jobs:
       - name: Run full Rust workspace tests
         run: cargo test --workspace -- --nocapture
 
-      - name: Build MinClean Native, Studio Aurora Setup & Release Packer (Release)
+      - name: Build MinClean Native, Native Setup & Release Packer (Release)
         run: cargo build --release -p minclean-native -p minclean-setup -p minclean-release
 
-      - name: Pack Pure-Rust Studio Aurora SFX Installer (LZMA2 + BLAKE3)
+      - name: Pack Pure-Rust Native SFX Installer (LZMA2 + BLAKE3)
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
@@ -102,7 +102,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: MinClean ${{ steps.ver.outputs.tag }} (Studio Aurora Native)
+          name: MinClean ${{ steps.ver.outputs.tag }} (Native Rust)
           generate_release_notes: true
           files: |
             target/release/MinClean.exe

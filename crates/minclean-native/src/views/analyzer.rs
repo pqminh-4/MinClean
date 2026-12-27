@@ -2,7 +2,7 @@ use crate::app::{AnalyzerSort, Message, MinCleanApp, VizMode};
 use crate::i18n::{format_bytes, format_count, format_duration};
 use crate::icons;
 use crate::theme::{
-    self, category_color, with_alpha, AURORA_AMBER, AURORA_CYAN, AURORA_EMERALD, INTER_BOLD,
+    self, category_color, with_alpha, TEXT_ON_CTA, MUTED_CORAL, WARM_AMBER, SAGE_JADE, MINT_SLATE, INTER_BOLD,
     INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::viz::sunburst::branch_color_for_rank;
@@ -63,7 +63,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .map(Message::TreemapEvent),
         };
 
-        // === RIGHT PANEL: AIRY STUDIO AURORA FOLDER BREAKDOWN ===
+        // === RIGHT PANEL: AIRY TELEMETRY FOLDER BREAKDOWN ===
         let parent_node = &arena.nodes[cur_id as usize];
         let parent_total = parent_node.effective_size(app.use_logical).max(1);
 
@@ -96,7 +96,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .style(theme::aurora_scrollable_style),
             button(
                 row![
-                    icons::refresh(12.5, AURORA_CYAN),
+                    icons::refresh(12.5, SAGE_JADE),
                     text(l.t("Quét lại", "Rescan")).size(11).font(INTER_MEDIUM),
                 ]
                 .spacing(5)
@@ -277,10 +277,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text("DEV")
                             .size(9.5)
                             .font(MONO_MEDIUM)
-                            .color(AURORA_AMBER),
+                            .color(WARM_AMBER),
                     )
                     .padding([1, 6])
-                    .style(theme::pill_badge_style(AURORA_AMBER)),
+                    .style(theme::pill_badge_style(WARM_AMBER)),
                 );
             }
 
@@ -291,7 +291,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     text(format_bytes(sz))
                         .size(13)
                         .font(MONO_MEDIUM)
-                        .color(if is_hovered { AURORA_CYAN } else { TEXT_PRIMARY }),
+                        .color(if is_hovered { SAGE_JADE } else { TEXT_PRIMARY }),
                 ]
                 .align_y(Alignment::Center),
                 row![
@@ -429,7 +429,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 ))
                 .size(11.5)
                 .font(MONO_MEDIUM)
-                .color(AURORA_EMERALD),
+                .color(MINT_SLATE),
             ],
         ]
         .spacing(6)
@@ -502,7 +502,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
                     .style(|_| container::Style {
-                        background: Some(Background::Color(AURORA_CYAN)),
+                        background: Some(Background::Color(SAGE_JADE)),
                         border: Border {
                             radius: border::Radius::from(999.0),
                             ..Default::default()
@@ -535,18 +535,18 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .size(20)
                 .font(INTER_BOLD)
                 .color(TEXT_PRIMARY),
-                container(text(format!("{mode_label} · {pct:.0}%")).size(11).font(MONO_MEDIUM).color(AURORA_EMERALD))
+                container(text(format!("{mode_label} · {pct:.0}%")).size(11).font(MONO_MEDIUM).color(MINT_SLATE))
                     .padding([3, 10])
-                    .style(theme::pill_badge_style(AURORA_EMERALD)),
+                    .style(theme::pill_badge_style(MINT_SLATE)),
                 progress_bar,
-                text(status_txt).size(13).font(MONO_MEDIUM).color(AURORA_CYAN),
+                text(status_txt).size(13).font(MONO_MEDIUM).color(SAGE_JADE),
                 button(
                     text(l.t("Dừng quét (Esc)", "Cancel Scan (Esc)"))
                         .size(12.5)
                         .font(INTER_MEDIUM),
                 )
                 .padding([8, 18])
-                .style(theme::accent_soft_btn(theme::AURORA_CORAL))
+                .style(theme::accent_soft_btn(MUTED_CORAL))
                 .on_press(Message::CancelScan),
             ]
             .spacing(13)
@@ -574,14 +574,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     let fill_p = (pct as u16).max(2);
                     let empty_p = 100u16.saturating_sub(fill_p).max(1);
                     let bar_col = if pct > 88.0 {
-                        theme::AURORA_CORAL
+                        MUTED_CORAL
                     } else {
-                        AURORA_CYAN
+                        SAGE_JADE
                     };
                     let card = button(
                         column![
                             row![
-                                icons::drive(18.0, AURORA_CYAN),
+                                icons::drive(18.0, SAGE_JADE),
                                 text(format!(
                                     "{}  {}",
                                     d.letter,
@@ -654,7 +654,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                 ))
                                 .size(11.5)
                                 .font(MONO_MEDIUM)
-                                .color(AURORA_EMERALD),
+                                .color(MINT_SLATE),
                             ],
                         ]
                         .spacing(10),
@@ -671,7 +671,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             })),
                             border: Border {
                                 color: if h {
-                                    with_alpha(AURORA_CYAN, 0.50)
+                                    with_alpha(SAGE_JADE, 0.50)
                                 } else {
                                     theme::BORDER_SUBTLE
                                 },
@@ -715,7 +715,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 container(drive_grid).max_width(1020.0).padding([12, 0]),
                 button(
                     row![
-                        icons::folder(15.0, AURORA_CYAN),
+                        icons::folder(15.0, SAGE_JADE),
                         text(l.t("Hoặc chọn thư mục bất kỳ...", "Or scan a custom folder..."))
                             .size(12.5)
                             .font(INTER_MEDIUM),
@@ -737,7 +737,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .into()
     };
 
-    // === SIGNATURE STUDIO AURORA FLOATING BOTTOM PILL DOCK ===
+    // === FLOATING BOTTOM PILL DOCK ===
     let quick_reclaim_bytes: u64 = app.cleaner_targets.iter().map(|t| t.size_bytes).sum();
     let quick_clean_label = if quick_reclaim_bytes > 0 {
         format!(
@@ -756,7 +756,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     icons::sunburst(
                         15.0,
                         if app.viz_mode == VizMode::Sunburst {
-                            AURORA_CYAN
+                            SAGE_JADE
                         } else {
                             TEXT_SECONDARY
                         }
@@ -774,7 +774,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     icons::treemap(
                         15.0,
                         if app.viz_mode == VizMode::Treemap {
-                            AURORA_CYAN
+                            SAGE_JADE
                         } else {
                             TEXT_SECONDARY
                         }
@@ -796,7 +796,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 }),
             button(
                 row![
-                    icons::sparkles(15.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                    icons::sparkles(15.0, TEXT_ON_CTA),
                     text(quick_clean_label).size(12.5).font(INTER_BOLD),
                 ]
                 .spacing(7)

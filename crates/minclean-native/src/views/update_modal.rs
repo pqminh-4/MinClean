@@ -2,8 +2,8 @@ use crate::app::{Message, MinCleanApp};
 use crate::i18n::{format_bytes, Lang};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, INTER_BOLD, INTER_MEDIUM,
-    INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MINT_SLATE, MONO_MEDIUM, MUTED_CORAL,
+    SAGE_JADE, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY, WARM_AMBER,
 };
 use iced::border;
 use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, space, text};
@@ -52,23 +52,23 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 )
                 .padding([2, 8])
                 .style(theme::pill_badge_style(TEXT_MUTED)),
-                text("→").size(12).color(AURORA_CYAN),
+                text("→").size(12).color(SAGE_JADE),
                 container(
                     text(format!("v{}", info.version))
                         .size(11)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_EMERALD)
+                        .color(MINT_SLATE)
                 )
                 .padding([2, 9])
-                .style(theme::pill_badge_style(AURORA_EMERALD)),
+                .style(theme::pill_badge_style(MINT_SLATE)),
                 container(
                     text(mode_label)
                         .size(10)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_CYAN)
+                        .color(SAGE_JADE)
                 )
                 .padding([2, 8])
-                .style(theme::pill_badge_style(AURORA_CYAN)),
+                .style(theme::pill_badge_style(SAGE_JADE)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -85,13 +85,13 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
 
     let security_strip = container(
         row![
-            icons::shield(14.0, AURORA_EMERALD),
+            icons::shield(14.0, MINT_SLATE),
             text(l.t(
                 "Đã xác thực chữ ký số Ed25519 · Kiểm tra băm BLAKE3 trước khi cài",
                 "Ed25519 Signature Verified · BLAKE3 Checksum Verified Before Apply"
             ))
             .size(11.5)
-            .color(AURORA_EMERALD)
+            .color(MINT_SLATE)
             .width(Length::Fill),
             text(format_bytes(info.artifact.size_bytes))
                 .size(11.5)
@@ -103,7 +103,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     )
     .width(Length::Fill)
     .padding([9, 13])
-    .style(theme::aurora_card_accent(AURORA_EMERALD));
+    .style(theme::aurora_card_accent(MINT_SLATE));
 
     let notes_box = container(
         column![
@@ -115,8 +115,8 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 space::horizontal(),
                 button(
                     row![
-                        icons::external(12.0, AURORA_CYAN),
-                        text("GitHub").size(11).font(INTER_MEDIUM).color(AURORA_CYAN),
+                        icons::external(12.0, SAGE_JADE),
+                        text("GitHub").size(11).font(INTER_MEDIUM).color(SAGE_JADE),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center)
@@ -148,11 +148,11 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             container(
                 text(err_msg.clone())
                     .size(11.5)
-                    .color(AURORA_CORAL),
+                    .color(MUTED_CORAL),
             )
             .width(Length::Fill)
             .padding([10, 14])
-            .style(theme::aurora_card_accent(AURORA_CORAL)),
+            .style(theme::aurora_card_accent(MUTED_CORAL)),
         );
     }
 
@@ -185,7 +185,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
                     .style(|_| container::Style {
-                        background: Some(Background::Color(AURORA_CYAN)),
+                        background: Some(Background::Color(SAGE_JADE)),
                         border: Border {
                             radius: border::Radius::from(999.0),
                             ..Default::default()
@@ -213,11 +213,11 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     text(status_line)
                         .size(12)
                         .font(MONO_MEDIUM)
-                        .color(AURORA_CYAN)
+                        .color(SAGE_JADE)
                         .width(Length::Fill),
                     button(text(l.t("Hủy tải", "Cancel")).size(11.5).font(INTER_MEDIUM))
                         .padding([5, 12])
-                        .style(theme::accent_soft_btn(AURORA_CORAL))
+                        .style(theme::accent_soft_btn(MUTED_CORAL))
                         .on_press_maybe((!prog.verifying).then_some(Message::CancelUpdateDownload)),
                 ]
                 .align_y(Alignment::Center),
@@ -233,7 +233,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     "MinClean will automatically preserve Administrator (MFT Turbo) elevation on restart."
                 ))
                 .size(11)
-                .color(AURORA_AMBER),
+                .color(WARM_AMBER),
             );
         }
 
@@ -253,7 +253,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 .on_press(Message::CloseUpdateModal),
             button(
                 row![
-                    icons::download(14.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                    icons::download(14.0, TEXT_ON_CTA),
                     text(l.t("Tải & Cập nhật", "Download & Update"))
                         .size(12.5)
                         .font(INTER_BOLD),

@@ -7,8 +7,10 @@ fn compress_font(src: &str, dst_name: &str, out_dir: &Path) {
     println!("cargo:rerun-if-changed={src}");
     let raw = fs::read(src).unwrap_or_else(|e| panic!("Failed reading font {src}: {e}"));
     let mut compressed = Vec::with_capacity(raw.len() / 2);
+    let mut lzma_opts = lzma_rust2::LzmaOptions::with_preset(5);
+    lzma_opts.dict_size = lzma_opts.dict_size.min(8 << 20);
     let opts = lzma_rust2::Lzma2Options {
-        lzma_options: lzma_rust2::LzmaOptions::with_preset(5),
+        lzma_options: lzma_opts,
         ..Default::default()
     };
     let mut writer = lzma_rust2::Lzma2Writer::new(&mut compressed, opts);
@@ -26,7 +28,7 @@ fn compress_font(src: &str, dst_name: &str, out_dir: &Path) {
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
 
-    // Compress bundled Studio Aurora fonts into OUT_DIR so the setup stub stays ultra-compact
+    // Compress bundled fonts into OUT_DIR so the setup stub stays ultra-compact
     compress_font(
         "../minclean-native/assets/fonts/Inter-Regular.ttf",
         "inter_regular.lzma2",
@@ -53,7 +55,7 @@ fn main() {
         res.set("ProductName", "MinClean Setup");
         res.set(
             "FileDescription",
-            "MinClean Studio Aurora Native Installer & Uninstaller",
+            "MinClean Native Installer & Uninstaller",
         );
         res.set("LegalCopyright", "MinClean Contributors");
         // Explicit asInvoker + PerMonitorV2 + Win10/11 compatibility manifest:
@@ -62,7 +64,7 @@ fn main() {
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="MinClean.Setup" type="win32"/>
-  <description>MinClean Studio Aurora Native Setup</description>
+  <description>MinClean Native Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

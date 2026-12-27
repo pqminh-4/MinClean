@@ -2,8 +2,8 @@ use crate::app::{DevSubTab, Message, MinCleanApp};
 use crate::i18n::{days_since, format_bytes, format_count};
 use crate::icons;
 use crate::theme::{
-    self, AURORA_AMBER, AURORA_CORAL, AURORA_CYAN, AURORA_EMERALD, INTER_BOLD, INTER_MEDIUM,
-    INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, INTER_BOLD, INTER_MEDIUM,
+    INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use iced::border;
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
@@ -17,7 +17,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         action_row = action_row.push(
             button(
                 row![
-                    icons::zap(14.0, AURORA_CYAN),
+                    icons::zap(14.0, SAGE_JADE),
                     text(l.t("Quét tức thì từ MFT", "Instant Scan from MFT"))
                         .size(12)
                         .font(INTER_SEMIBOLD),
@@ -26,14 +26,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
             )
             .padding([8, 14])
-            .style(theme::accent_soft_btn(AURORA_CYAN))
+            .style(theme::accent_soft_btn(SAGE_JADE))
             .on_press_maybe((!app.dev_scanning).then_some(Message::ScanDevProjects(true))),
         );
     }
     action_row = action_row.push(
         button(
             row![
-                icons::refresh(14.0, AURORA_AMBER),
+                icons::refresh(14.0, WARM_AMBER),
                 text(if app.dev_scanning {
                     l.t("Đang quét...", "Scanning...")
                 } else {
@@ -106,7 +106,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .style(theme::aurora_scrollable_style),
             button(
                 row![
-                    icons::folder(13.0, AURORA_AMBER),
+                    icons::folder(13.0, WARM_AMBER),
                     text(l.t("+ Thêm thư mục", "+ Add Folder"))
                         .size(11.5)
                         .font(INTER_MEDIUM),
@@ -115,7 +115,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
             )
             .padding([6, 12])
-            .style(theme::accent_soft_btn(AURORA_AMBER))
+            .style(theme::accent_soft_btn(WARM_AMBER))
             .on_press(Message::PickDevRoot),
         ]
         .spacing(10)
@@ -165,9 +165,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(11)
             .font(INTER_MEDIUM)
             .color(if app.dev_permanent {
-                AURORA_CORAL
+                MUTED_CORAL
             } else {
-                AURORA_EMERALD
+                MINT_SLATE
             }),
         )
         .padding([5, 10])
@@ -240,7 +240,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             if filtered_artifacts.is_empty() {
                 container(
                     column![
-                        icons::terminal(42.0, AURORA_AMBER),
+                        icons::terminal(42.0, WARM_AMBER),
                         text(if app.dev_scanning {
                             l.t(
                                 "Đang quét các thư mục build dự án...",
@@ -285,13 +285,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .center_y(Length::Fixed(18.0))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(if checked {
-                            AURORA_AMBER
+                            WARM_AMBER
                         } else {
                             Color::from_rgba(1.0, 1.0, 1.0, 0.05)
                         })),
                         border: Border {
                             color: if checked {
-                                AURORA_AMBER
+                                WARM_AMBER
                             } else {
                                 theme::BORDER_SOFT
                             },
@@ -315,10 +315,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                         text(art.artifact_kind.clone())
                                             .size(10.5)
                                             .font(MONO_MEDIUM)
-                                            .color(AURORA_AMBER)
+                                            .color(WARM_AMBER)
                                     )
                                     .padding([1, 7])
-                                    .style(theme::pill_badge_style(AURORA_AMBER)),
+                                    .style(theme::pill_badge_style(WARM_AMBER)),
                                     container(
                                         text(art.ecosystem.clone())
                                             .size(10)
@@ -328,11 +328,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                     .padding([1, 7])
                                     .style(theme::pill_badge_style(TEXT_MUTED)),
                                     row![
-                                        icons::shield(11.0, AURORA_EMERALD),
+                                        icons::shield(11.0, MINT_SLATE),
                                         text(art.manifest_file.clone())
                                             .size(10.5)
                                             .font(MONO_MEDIUM)
-                                            .color(AURORA_EMERALD),
+                                            .color(MINT_SLATE),
                                     ]
                                     .spacing(4)
                                     .align_y(Alignment::Center),
@@ -362,7 +362,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text(format_bytes(art.size_bytes))
                                 .size(14)
                                 .font(MONO_MEDIUM)
-                                .color(AURORA_AMBER)
+                                .color(WARM_AMBER)
                                 .width(Length::Fixed(86.0)),
                         ]
                         .spacing(12)
@@ -396,13 +396,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .width(Length::Fill)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(if checked {
-                            theme::with_alpha(AURORA_AMBER, 0.08)
+                            theme::with_alpha(WARM_AMBER, 0.08)
                         } else {
                             theme::BG_CARD
                         })),
                         border: Border {
                             color: if checked {
-                                theme::with_alpha(AURORA_AMBER, 0.45)
+                                theme::with_alpha(WARM_AMBER, 0.45)
                             } else {
                                 theme::BORDER_SUBTLE
                             },
@@ -424,7 +424,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             if app.dev_global_caches.is_empty() {
                 container(
                     column![
-                        icons::check(38.0, AURORA_EMERALD),
+                        icons::check(38.0, MINT_SLATE),
                         text(l.t(
                             "Không phát hiện Global Package Cache nào đang chiếm dung lượng.",
                             "No global package caches occupying space detected."
@@ -449,7 +449,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         crate::i18n::Lang::En => &c.note_en,
                     };
                     let check_el: Element<'_, Message> = if c.read_only_info {
-                        icons::shield(16.0, AURORA_CYAN).into()
+                        icons::shield(16.0, SAGE_JADE).into()
                     } else {
                         container(if checked {
                             Element::from(icons::check(12.0, Color::from_rgb(0.02, 0.05, 0.08)))
@@ -462,13 +462,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .center_y(Length::Fixed(18.0))
                         .style(move |_| container::Style {
                             background: Some(Background::Color(if checked {
-                                AURORA_AMBER
+                                WARM_AMBER
                             } else {
                                 Color::from_rgba(1.0, 1.0, 1.0, 0.05)
                             })),
                             border: Border {
                                 color: if checked {
-                                    AURORA_AMBER
+                                    WARM_AMBER
                                 } else {
                                     theme::BORDER_SOFT
                                 },
@@ -493,10 +493,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                         text(c.ecosystem.clone())
                                             .size(10)
                                             .font(INTER_MEDIUM)
-                                            .color(AURORA_CYAN)
+                                            .color(SAGE_JADE)
                                     )
                                     .padding([1, 7])
-                                    .style(theme::pill_badge_style(AURORA_CYAN)),
+                                    .style(theme::pill_badge_style(SAGE_JADE)),
                                 ]
                                 .spacing(8)
                                 .align_y(Alignment::Center),
@@ -557,13 +557,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .width(Length::Fill)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(if checked {
-                            theme::with_alpha(AURORA_AMBER, 0.08)
+                            theme::with_alpha(WARM_AMBER, 0.08)
                         } else {
                             theme::BG_CARD
                         })),
                         border: Border {
                             color: if checked {
-                                theme::with_alpha(AURORA_AMBER, 0.45)
+                                theme::with_alpha(WARM_AMBER, 0.45)
                             } else {
                                 theme::BORDER_SUBTLE
                             },
@@ -601,7 +601,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .color(TEXT_SECONDARY),
                 button(
                     row![
-                        icons::sparkles(15.0, Color::from_rgb(0.02, 0.05, 0.08)),
+                        icons::sparkles(15.0, TEXT_ON_CTA),
                         text(format!(
                             "{} ({})",
                             l.t("Dọn thư mục đã chọn", "Clean Artifacts"),
