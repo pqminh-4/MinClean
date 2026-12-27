@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.0)"
+        description: "Release tag (e.g. v0.7.0)"
         required: true
         type: string
 
@@ -21,10 +21,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust stable
+      - name: Setup Rust stable with rustfmt & clippy
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -32,18 +32,28 @@ jobs:
       - name: Resolve and validate release version
         id: ver
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $rawTag = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TAG } else { $env:REF_NAME }
+          if ($rawTag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Invalid release tag '$rawTag' (expected vX.Y.Z)"
+          }
           $version = $rawTag.TrimStart("v")
           Write-Host "Release tag: $rawTag | Version: $version"
 
           $cargoToml = Get-Content -Raw "Cargo.toml"
-          if ($cargoToml -notmatch ('version\s*=\s*"' + [regex]::Escape($version) + '"')) {
-            throw "Cargo.toml workspace version does not match tag $rawTag! Update Cargo.toml version to $version first."
+          if ($cargoToml -notmatch ('(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"' + [regex]::Escape($version) + '"')) {
+            throw "Cargo.toml [workspace.package] version does not match tag $rawTag! Update Cargo.toml version to $version first."
           }
 
           "tag=$rawTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
       - name: Run strict Clippy across all targets
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -56,38 +66,69 @@ jobs:
 
       - name: Pack Pure-Rust Native SFX Installer (LZMA2 + BLAKE3)
         shell: pwsh
+        env:
+          RELEASE_VER: ${{ steps.ver.outputs.version }}
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
           & "target\release\minclean-release.exe" pack `
-            --version "$ver" `
+            --version "$env:RELEASE_VER" `
             --stub "target\release\minclean-setup.exe" `
             --payload "target\release\MinClean.exe" `
-            --out "target\release\bundle\MinClean_${ver}_Native_x64-setup.exe"
+            --out "target\release\bundle\MinClean_${env:RELEASE_VER}_Native_x64-setup.exe"
           if ($LASTEXITCODE -ne 0) { throw "Pure-Rust SFX installer packaging failed" }
 
       - name: Sign release manifest (Ed25519 + BLAKE3) and cross-verify against embedded public key
         shell: pwsh
         env:
           MINCLEAN_SIGNING_KEY: ${{ secrets.MINCLEAN_SIGNING_KEY }}
+          RELEASE_VER: ${{ steps.ver.outputs.version }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:MINCLEAN_SIGNING_KEY)) {
             throw "GitHub Secret MINCLEAN_SIGNING_KEY is missing! Add your Ed25519 private key in Repository Settings -> Secrets -> Actions."
           }
 
-          $ver = "${{ steps.ver.outputs.version }}"
+          $ver = $env:RELEASE_VER
           $installer = "target\release\bundle\MinClean_${ver}_Native_x64-setup.exe"
           $portable = "target\release\MinClean.exe"
           New-Item -ItemType Directory -Force -Path "release_out" | Out-Null
+
+          $viSource = "release_notes\v${ver}_vi.md"
+          $enSource = "release_notes\v${ver}_en.md"
+          $notesViOut = Join-Path (Get-Location) "release_out\notes_vi.txt"
+          $notesEnOut = Join-Path (Get-Location) "release_out\notes_en.txt"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+          if (Test-Path $viSource) {
+            Copy-Item $viSource $notesViOut -Force
+          } else {
+            $fallbackVi = "MinClean v$ver — Bản phát hành chính thức.`nXem chi tiết thay đổi tại CHANGELOG.md và trang GitHub Releases."
+            [System.IO.File]::WriteAllText($notesViOut, $fallbackVi, $utf8NoBom)
+          }
+
+          if (Test-Path $enSource) {
+            Copy-Item $enSource $notesEnOut -Force
+          } elseif (Test-Path "CHANGELOG.md") {
+            $changelog = Get-Content -Raw "CHANGELOG.md"
+            $pattern = '(?ms)^##\s+\[?' + [regex]::Escape($ver) + '\]?.*?(?=^##\s+|\z)'
+            if ($changelog -match $pattern) {
+              [System.IO.File]::WriteAllText($notesEnOut, $Matches[0].Trim(), $utf8NoBom)
+            } else {
+              [System.IO.File]::WriteAllText($notesEnOut, "MinClean v$ver — Official release. See GitHub Releases for full changelog.", $utf8NoBom)
+            }
+          } else {
+            [System.IO.File]::WriteAllText($notesEnOut, "MinClean v$ver — Official release.", $utf8NoBom)
+          }
 
           & "target\release\minclean-release.exe" sign `
             --version "$ver" `
             --installer "$installer" `
             --portable "$portable" `
-            --repo "${{ github.repository }}" `
+            --notes-vi "$notesViOut" `
+            --notes-en "$notesEnOut" `
+            --repo "$env:GITHUB_REPO" `
             --out-dir "release_out"
           if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
 
-          # Cross-check signature directly against EMBEDDED_PUBLIC_KEY_HEX in minclean-core!
           $verifyRs = Get-Content -Raw "crates\minclean-core\src\updater\verify.rs"
           if ($verifyRs -match 'EMBEDDED_PUBLIC_KEY_HEX:\s*&str\s*=\s*"([0-9a-fA-F]{64})"') {
             $embeddedPub = $Matches[1]
@@ -107,7 +148,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: MinClean ${{ steps.ver.outputs.tag }} (Native Rust)
+          name: MinClean ${{ steps.ver.outputs.tag }} — Calm Disk Telemetry Studio (Pure Rust Native)
           generate_release_notes: true
           files: |
             target/release/MinClean.exe

@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "minclean-core"
-version = "0.4.0"
+version = "0.7.0"
 dependencies = [
  "ahash",
  "base64 0.22.1",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "minclean-native"
-version = "0.4.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "iced",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "minclean-release"
-version = "0.4.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "minclean-setup"
-version = "0.4.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "fontdue",
