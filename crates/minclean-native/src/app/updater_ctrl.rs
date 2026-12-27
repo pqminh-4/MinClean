@@ -1,37 +1,29 @@
-use super::types::Message;
-use super::MinCleanApp;
+use super::{unix_now_secs, Message, MinCleanApp};
 use iced::Task;
 use minclean_core::platform;
-use minclean_core::updater::{self, UpdateDownloadProgress};
+use minclean_core::updater::{self, UpdateDownloadProgress, AUTO_CHECK_COOLDOWN_SECS};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 impl MinCleanApp {
-    pub(super) fn handle_updater(&mut self, msg: Message) -> Task<Message> {
-        match msg {
+    pub(super) fn handle_updater_message(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::ToggleAutoCheckUpdates => {
                 self.auto_check_updates = !self.auto_check_updates;
-                self.persist_settings_task()
+                self.persist_settings();
+                Task::none()
             }
             Message::ClearSkippedVersion => {
                 self.skipped_version = None;
-                self.persist_settings_task()
+                self.persist_settings();
+                Task::none()
             }
-            Message::PeriodicUpdateCheck => {
-                if !self.auto_check_updates
-                    || self.update_checking
-                    || self.update_downloading
-                    || self.busy_modal
-                {
+            Message::PeriodicUpdateTick => {
+                if !self.auto_check_updates || self.update_checking || self.update_downloading {
                     return Task::none();
                 }
-                let now_ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                if now_ts.saturating_sub(self.last_update_check_ts)
-                    >= updater::AUTO_CHECK_COOLDOWN_SECS
-                {
+                let now_ts = unix_now_secs();
+                if now_ts.saturating_sub(self.last_update_check_ts) >= AUTO_CHECK_COOLDOWN_SECS {
                     return self.update(Message::CheckForUpdates(false));
                 }
                 Task::none()
@@ -57,39 +49,28 @@ impl MinCleanApp {
             }
             Message::UpdateCheckFinished { manual, result } => {
                 self.update_checking = false;
-                let now_ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
+                let now_ts = unix_now_secs();
                 match result {
                     Ok(Some(info)) => {
                         self.last_update_check_ts = now_ts;
+                        self.persist_settings();
                         let is_skipped = !manual
                             && self
                                 .skipped_version
                                 .as_deref()
                                 .is_some_and(|s| s == info.version);
-                        if manual
-                            && self
-                                .skipped_version
-                                .as_deref()
-                                .is_some_and(|s| s == info.version)
-                        {
-                            // User manually checked and wants to see this update again -> clear skip
-                            self.skipped_version = None;
-                        }
                         if !is_skipped {
                             self.update_available = Some(info);
                             if manual {
                                 self.update_modal_open = true;
                             }
                         }
-                        self.persist_settings_task()
+                        Task::none()
                     }
                     Ok(None) => {
                         self.last_update_check_ts = now_ts;
                         self.update_available = None;
-                        let save_task = self.persist_settings_task();
+                        self.persist_settings();
                         if manual {
                             let msg = format!(
                                 "{} (v{})",
@@ -99,10 +80,9 @@ impl MinCleanApp {
                                 ),
                                 env!("CARGO_PKG_VERSION")
                             );
-                            let toast_task = self.push_toast(false, false, msg);
-                            return Task::batch([save_task, toast_task]);
+                            return self.push_toast(false, false, msg);
                         }
-                        save_task
+                        Task::none()
                     }
                     Err(err) => {
                         if manual {
@@ -134,13 +114,13 @@ impl MinCleanApp {
             Message::SkipAvailableVersion => {
                 if let Some(ref info) = self.update_available {
                     self.skipped_version = Some(info.version.clone());
+                    self.persist_settings();
                 }
                 self.update_available = None;
                 self.update_modal_open = false;
-                self.persist_settings_task()
+                Task::none()
             }
             Message::OpenReleaseUrl(url) => {
-                // C5/H15 FIX: Use Win32 ShellExecuteW via `open_url_safe` instead of `cmd.exe /C start`
                 if updater::verify::validate_download_url(&url, false).is_ok() {
                     if let Err(e) = platform::open_url_safe(&url) {
                         return self.push_toast(true, false, e);
@@ -166,25 +146,24 @@ impl MinCleanApp {
                     return Task::none();
                 }
 
-                // C5 FIX: Monotonic update_gen + fresh per-download progress mutex
                 self.update_cancel.store(true, Ordering::SeqCst);
                 self.update_gen = self.update_gen.saturating_add(1);
                 let gen = self.update_gen;
-                let cancel = Arc::new(AtomicBool::new(false));
-                self.update_cancel = cancel.clone();
 
-                let initial_prog = UpdateDownloadProgress {
+                self.update_downloading = true;
+                self.update_error = None;
+                self.update_progress = Some(UpdateDownloadProgress {
                     downloaded_bytes: 0,
                     total_bytes: info.artifact.size_bytes,
                     bytes_per_sec: 0,
                     verifying: false,
-                };
-                let prog_shared = Arc::new(Mutex::new(Some(initial_prog.clone())));
-                self.update_progress_shared = prog_shared.clone();
-
-                self.update_downloading = true;
-                self.update_error = None;
-                self.update_progress = Some(initial_prog);
+                });
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.update_cancel = cancel.clone();
+                let prog_shared = self.update_progress_shared.clone();
+                if let Ok(mut g) = prog_shared.lock() {
+                    *g = self.update_progress.clone();
+                }
 
                 let file_name = if info.install_kind.is_nsis() {
                     format!("MinClean_{}_Native_x64-setup.exe", info.version)
@@ -217,10 +196,8 @@ impl MinCleanApp {
                 )
             }
             Message::CancelUpdateDownload => {
-                // C5 FIX: Increment `update_gen` so an already-verified in-flight worker can NEVER auto-apply!
                 self.update_cancel.store(true, Ordering::SeqCst);
                 self.update_gen = self.update_gen.saturating_add(1);
-                self.update_progress_shared = Arc::new(Mutex::new(None));
                 self.update_downloading = false;
                 self.update_progress = None;
                 Task::none()
@@ -244,7 +221,7 @@ impl MinCleanApp {
                             );
                             return Task::none();
                         }
-                        self.persist_settings_sync();
+                        self.persist_settings();
                         let kind = self
                             .update_available
                             .as_ref()

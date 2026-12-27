@@ -1,25 +1,16 @@
-use crate::app::{KeepPolicy, Message, MinCleanApp, DEDUP_SEARCH_ID};
+use crate::app::{KeepPolicy, Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_count, format_duration, format_unix_local};
 use crate::icons;
-use crate::theme::{
-    self, bento_tile, cyan_text, violet_graphic, violet_text, DISPLAY_BOLD, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
-};
-use crate::views::components::loading_spinner;
+use crate::theme::{self, Palette, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use iced::border;
-use iced::widget::{
-    button, column, container, row, scrollable, space, text, text_input, Column, Id,
-};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
-use minstudio_ui::StudioTheme;
+use iced::widget::{button, column, container, row, scrollable, space, text, Column};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
-    let t = app.current_theme();
-    let v_gfx = violet_graphic(t);
-    let v_txt = violet_text(t);
+    let p = app.palette();
 
-    let mut size_pills = row![].spacing(5).align_y(Alignment::Center);
+    let mut size_pills = row![].spacing(6).align_y(Alignment::Center);
     for (kb, label) in [
         (10u64, "≥10KB"),
         (100, "≥100KB"),
@@ -27,9 +18,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         (10240, "≥10MB"),
     ] {
         size_pills = size_pills.push(
-            button(text(label).size(10.5).font(MONO_MEDIUM))
-                .padding([5, 9])
-                .style(theme::drive_pill_btn(t, app.dedup_min_kb == kb))
+            button(text(label).size(11).font(MONO_MEDIUM))
+                .padding([6, 10])
+                .style(theme::drive_pill_btn(p, app.dedup_min_kb == kb))
                 .on_press(Message::SetDedupMinKb(kb)),
         );
     }
@@ -37,68 +28,54 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let scan_btn: Element<'_, Message> = if app.dedup_scanning {
         button(
             text(l.t("Dừng quét (Esc)", "Stop (Esc)"))
-                .size(12.0)
+                .size(12.5)
                 .font(INTER_SEMIBOLD),
         )
         .padding([8, 16])
-        .style(theme::accent_soft_btn(t, t.danger, t.danger_text))
+        .style(theme::accent_soft_btn(p, p.muted_coral))
         .on_press(Message::CancelDedup)
         .into()
     } else {
         button(
             row![
-                icons::zap(13.5, t.text_on_accent),
+                icons::zap(14.0, p.text_on_cta),
                 text(l.t("Bắt đầu quét BLAKE3", "Start BLAKE3 Scan"))
-                    .size(12.0)
+                    .size(12.5)
                     .font(INTER_BOLD),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
         )
         .padding([8, 18])
-        .style(theme::cta_btn(t))
+        .style(theme::primary_cta_btn(p))
         .on_press_maybe((!app.dedup_roots.is_empty()).then_some(Message::StartDedup))
         .into()
     };
 
-    let header_card = container(
-        row![
-            column![
-                text(l.t(
-                    "RADAR TRÙNG LẶP 4 TẦNG SIMD BLAKE3",
-                    "4-STAGE SIMD BLAKE3 DUPLICATE RADAR"
-                ))
-                .size(10.0)
-                .font(MONO_MEDIUM)
-                .color(t.text_muted),
-                text(l.t("Tìm File Trùng Lặp BLAKE3", "BLAKE3 Duplicate Finder"))
-                    .size(16.5)
-                    .font(DISPLAY_BOLD)
-                    .color(t.text_primary),
-                text(l.t(
-                    "Lọc kích thước & Inode → Pre-Hash 4KB → Băm SIMD BLAKE3 → Recycle Bin / NTFS Hardlink",
-                    "Size & Inode Buckets → 4KB Pre-Hash → Full SIMD BLAKE3 → Recycle Bin / NTFS Hardlink"
-                ))
-                .size(11.5)
-                .color(t.text_secondary),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            size_pills,
-            scan_btn,
+    let header = row![
+        column![
+            text(l.t("Tìm File Trùng Lặp BLAKE3", "BLAKE3 Duplicate Finder"))
+                .size(18)
+                .font(INTER_BOLD)
+                .color(p.text_primary),
+            text(l.t(
+                "Pipeline 4 tầng: Lọc kích thước & Inode → Pre-Hash 4KB → Băm SIMD BLAKE3 → Recycle Bin / NTFS Hardlink",
+                "4-stage funnel: Size & Inode Buckets → 4KB Pre-Hash → Full SIMD BLAKE3 → Recycle Bin / NTFS Hardlink"
+            ))
+            .size(12.5)
+            .color(p.text_secondary),
         ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(16)
-    .style(theme::bento_hero_style(t));
+        .spacing(4),
+        space::horizontal(),
+        size_pills,
+        scan_btn,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
 
-    // Scrollable Target Folders Bar
     let mut roots_row = row![text(l.t("Thư mục quét:", "Target Folders:"))
-        .size(11.5)
-        .font(INTER_MEDIUM)
-        .color(t.text_secondary),]
+        .size(12)
+        .color(p.text_secondary),]
     .spacing(8)
     .align_y(Alignment::Center);
 
@@ -107,19 +84,19 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             container(
                 row![
                     text(r.clone())
-                        .size(11.0)
+                        .size(11.5)
                         .font(MONO_MEDIUM)
-                        .color(t.text_primary),
-                    button(text("×").size(12).color(t.text_muted))
+                        .color(p.text_primary),
+                    button(text("×").size(12).color(p.text_muted))
                         .padding([0, 4])
-                        .style(theme::icon_action_btn(t, true))
+                        .style(theme::win_control_btn(p, true))
                         .on_press(Message::RemoveDedupRoot(r.clone())),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .padding([4, 10])
-            .style(theme::bento_inset_tile_style(t)),
+            .style(theme::card_style(p)),
         );
     }
 
@@ -130,10 +107,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     scrollable::Scrollbar::new().width(3).scroller_width(3),
                 ))
                 .width(Length::Fill)
-                .style(theme::scrollable_style(t)),
+                .style(theme::scrollable_style(p)),
             button(
                 row![
-                    icons::folder(13.0, v_txt),
+                    icons::folder(13.0, p.soft_violet),
                     text(l.t("+ Thêm thư mục", "+ Add Folder"))
                         .size(11.5)
                         .font(INTER_MEDIUM),
@@ -142,115 +119,86 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
             )
             .padding([6, 12])
-            .style(theme::accent_soft_btn(t, v_gfx, v_txt))
+            .style(theme::accent_soft_btn(p, p.soft_violet))
             .on_press(Message::PickDedupRoot),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([8, 14])
-    .style(theme::card_style(t));
+    .padding([10, 14])
+    .style(theme::card_style(p));
 
-    let mut page = column![header_card, roots_bar]
-        .spacing(12)
-        .height(Length::Fill);
+    let mut page = column![header, roots_bar].spacing(12).height(Length::Fill);
 
     if let Some(ref res) = app.dedup_result {
         let funnel = row![
             funnel_card(
-                t,
-                l.t("1. LỌC KÍCH THƯỚC", "1. SIZE BUCKETS"),
+                p,
+                l.t("1. Lọc kích thước", "1. Size Buckets"),
                 format!(
                     "{} / {}",
                     format_count(res.size_candidates),
                     format_count(res.files_scanned)
                 ),
-                cyan_text(t)
+                p.sage_jade
             ),
             funnel_card(
-                t,
-                l.t("2. PRE-HASH 4KB", "2. 4KB PRE-HASH"),
+                p,
+                l.t("2. Pre-Hash 4KB", "2. 4KB Pre-Hash"),
                 format_count(res.prehash_candidates),
-                v_txt
+                p.soft_violet
             ),
             funnel_card(
-                t,
-                l.t("3. BĂM BLAKE3", "3. FULL BLAKE3"),
+                p,
+                l.t("3. Băm BLAKE3", "3. Full BLAKE3"),
                 format_duration(res.elapsed_ms),
-                t.ok_text
+                p.mint_slate
             ),
             funnel_card(
-                t,
-                l.t("4. LÃNG PHÍ", "4. WASTED SPACE"),
+                p,
+                l.t("4. Lãng phí", "4. Wasted Space"),
                 format_bytes(res.total_wasted_bytes),
-                t.warn_text
+                p.warm_amber
             ),
         ]
-        .spacing(12);
+        .spacing(10);
         page = page.push(funnel);
 
         if !res.groups.is_empty() {
             let (sel_paths, sel_bytes, hl_pairs, hl_bytes) = app.compute_dedup_selection();
-            let filtered_groups = app.filtered_dedup_groups();
 
-            // P1 FIX: Split policy & action rows so buttons NEVER overflow horizontally at 1040×660!
-            let mut search_box = row![text_input(
-                l.t(
-                    "Lọc tệp / đường dẫn / hash (Ctrl+F)...",
-                    "Filter file, path or hash (Ctrl+F)..."
-                ),
-                &app.dedup_search,
-            )
-            .id(Id::new(DEDUP_SEARCH_ID))
-            .on_input(Message::SetDedupSearch)
-            .padding([5, 11])
-            .size(11.5)
-            .style(theme::input_style(t))
-            .width(Length::Fill),]
-            .spacing(5)
-            .align_y(Alignment::Center);
-            if !app.dedup_search.is_empty() {
-                search_box = search_box.push(
-                    button(text("×").size(12.0).font(INTER_BOLD))
-                        .padding([4, 8])
-                        .style(theme::ghost_pill_btn(t))
-                        .on_press(Message::SetDedupSearch(String::new())),
-                );
-            }
-
-            let policy_row = row![
-                search_box,
+            let policy_bar = row![
                 button(
                     text(l.t("Giữ mới nhất", "Keep Newest"))
-                        .size(11.0)
+                        .size(11.5)
                         .font(INTER_MEDIUM)
                 )
-                .padding([5, 10])
+                .padding([6, 11])
                 .style(theme::drive_pill_btn(
-                    t,
+                    p,
                     app.dedup_policy == KeepPolicy::Newest
                 ))
                 .on_press(Message::SetDedupPolicy(KeepPolicy::Newest)),
                 button(
                     text(l.t("Giữ cũ nhất", "Keep Oldest"))
-                        .size(11.0)
+                        .size(11.5)
                         .font(INTER_MEDIUM)
                 )
-                .padding([5, 10])
+                .padding([6, 11])
                 .style(theme::drive_pill_btn(
-                    t,
+                    p,
                     app.dedup_policy == KeepPolicy::Oldest
                 ))
                 .on_press(Message::SetDedupPolicy(KeepPolicy::Oldest)),
                 button(
-                    text(l.t("Ngắn nhất", "Shortest"))
-                        .size(11.0)
+                    text(l.t("Đường dẫn ngắn nhất", "Shortest Path"))
+                        .size(11.5)
                         .font(INTER_MEDIUM)
                 )
-                .padding([5, 10])
+                .padding([6, 11])
                 .style(theme::drive_pill_btn(
-                    t,
+                    p,
                     app.dedup_policy == KeepPolicy::Shortest
                 ))
                 .on_press(Message::SetDedupPolicy(KeepPolicy::Shortest)),
@@ -260,67 +208,37 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     } else {
                         l.t("Xóa: Recycle Bin", "Delete: Recycle Bin")
                     })
-                    .size(11.0)
+                    .size(11)
                     .font(INTER_MEDIUM)
                     .color(if app.dedup_permanent {
-                        t.danger_text
+                        p.muted_coral
                     } else {
-                        t.ok_text
+                        p.mint_slate
                     }),
                 )
-                .padding([5, 10])
-                .style(theme::ghost_pill_btn(t))
+                .padding([6, 10])
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::ToggleDedupPermanent),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
-            let action_row = row![
-                text(format!(
-                    "{} {} · {} {} ({})",
-                    filtered_groups.len(),
-                    l.t("nhóm hiển thị", "groups shown"),
-                    sel_paths.len(),
-                    l.t("tệp sẽ xử lý", "selected"),
-                    format_bytes(sel_bytes)
-                ))
-                .size(11.0)
-                .font(MONO_MEDIUM)
-                .color(t.text_secondary),
                 space::horizontal(),
-                if !sel_paths.is_empty() {
-                    Element::from(
-                        button(
-                            text(l.t("Xem trước Dry-Run", "Dry-Run Preview"))
-                                .size(11.0)
-                                .font(INTER_SEMIBOLD),
-                        )
-                        .padding([6, 11])
-                        .style(theme::ghost_pill_btn(t))
-                        .on_press(Message::PreviewDedupTrash),
-                    )
-                } else {
-                    space::horizontal().width(Length::Fixed(0.0)).into()
-                },
                 if !hl_pairs.is_empty() {
                     Element::from(
                         button(
                             row![
-                                icons::link(13.5, t.accent_text),
+                                icons::link(14.0, p.sage_jade),
                                 text(format!(
                                     "{} ({} · {})",
                                     l.t("Gộp Hardlink", "Hardlink Merge"),
                                     hl_pairs.len(),
                                     format_bytes(hl_bytes)
                                 ))
-                                .size(11.0)
+                                .size(11.5)
                                 .font(INTER_SEMIBOLD),
                             ]
                             .spacing(6)
                             .align_y(Alignment::Center),
                         )
-                        .padding([6, 12])
-                        .style(theme::accent_soft_btn(t, t.accent_from, t.accent_text))
+                        .padding([7, 13])
+                        .style(theme::accent_soft_btn(p, p.sage_jade))
                         .on_press(Message::RequestDedupHardlink),
                     )
                 } else {
@@ -330,20 +248,20 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     Element::from(
                         button(
                             row![
-                                icons::uninstall(13.5, Color::WHITE),
+                                icons::uninstall(14.0, Color::WHITE),
                                 text(format!(
                                     "{} ({})",
                                     l.t("Xóa bản thừa", "Remove Duplicates"),
                                     format_bytes(sel_bytes)
                                 ))
-                                .size(11.0)
+                                .size(11.5)
                                 .font(INTER_SEMIBOLD),
                             ]
                             .spacing(6)
                             .align_y(Alignment::Center),
                         )
-                        .padding([6, 13])
-                        .style(theme::danger_cta_btn(t))
+                        .padding([7, 13])
+                        .style(theme::danger_cta_btn(p))
                         .on_press(Message::RequestDedupTrash),
                     )
                 } else {
@@ -353,204 +271,173 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .spacing(8)
             .align_y(Alignment::Center);
 
-            let policy_bar = container(column![policy_row, action_row].spacing(8))
-                .width(Length::Fill)
-                .padding([9, 13])
-                .style(theme::bento_safety_card_style(t));
-
             page = page.push(policy_bar);
 
-            let total_groups = filtered_groups.len();
+            let total_groups = res.groups.len();
             let shown_groups = total_groups.min(app.dedup_limit);
 
-            if total_groups == 0 {
-                page = page.push(
+            let mut groups_col = Column::new().spacing(10);
+            for g in res.groups.iter().take(app.dedup_limit) {
+                let g_header = row![
                     container(
-                        container(
-                            text(l.t(
-                                "Không có nhóm trùng lặp nào khớp từ khóa tìm kiếm.",
-                                "No duplicate groups match your filter.",
-                            ))
-                            .size(13.0)
-                            .color(t.text_secondary),
-                        )
-                        .padding(24)
-                        .style(theme::card_style(t)),
+                        text(format!("BLAKE3: {}…", &g.hash[..14.min(g.hash.len())]))
+                            .size(10.5)
+                            .font(MONO_MEDIUM)
+                            .color(p.soft_violet)
+                    )
+                    .padding([2, 8])
+                    .style(theme::pill_badge_style(p, p.soft_violet)),
+                    text(g.files.first().map(|f| f.name.as_str()).unwrap_or(""))
+                        .size(13)
+                        .font(INTER_SEMIBOLD)
+                        .color(p.text_primary),
+                    text(format!(
+                        "({}× {})",
+                        g.files.len(),
+                        format_bytes(g.file_size)
+                    ))
+                    .size(11.5)
+                    .font(MONO_MEDIUM)
+                    .color(p.text_muted),
+                    space::horizontal(),
+                    text(format!("-{}", format_bytes(g.wasted_bytes)))
+                        .size(12.5)
+                        .font(MONO_MEDIUM)
+                        .color(p.warm_amber),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+
+                let mut files_col = Column::new().spacing(4);
+                for f in &g.files {
+                    let remove = app.dedup_remove_set.contains(&f.path);
+                    let badge_col = if remove { p.muted_coral } else { p.mint_slate };
+
+                    let toggle_btn = button(
+                        row![
+                            container(
+                                text(if remove {
+                                    l.t("XÓA / GỘP", "REMOVE")
+                                } else {
+                                    l.t("GIỮ LẠI", "KEEP")
+                                })
+                                .size(9.5)
+                                .font(MONO_MEDIUM)
+                                .color(badge_col)
+                            )
+                            .padding([2, 7])
+                            .style(theme::pill_badge_style(p, badge_col)),
+                            text(f.path.clone())
+                                .size(11.5)
+                                .font(MONO_MEDIUM)
+                                .color(if remove {
+                                    p.text_secondary
+                                } else {
+                                    p.text_primary
+                                })
+                                .width(Length::Fill),
+                            text(format_unix_local(f.modified_ts))
+                                .size(10.5)
+                                .font(MONO_MEDIUM)
+                                .color(p.text_muted),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-                );
-            } else {
-                let mut groups_col = Column::new().spacing(10);
-                for g in filtered_groups.into_iter().take(app.dedup_limit) {
-                    let g_header = row![
-                        container(
-                            text(format!("BLAKE3: {}…", &g.hash[..14.min(g.hash.len())]))
-                                .size(10.0)
-                                .font(MONO_MEDIUM)
-                                .color(v_txt)
-                        )
-                        .padding([2, 8])
-                        .style(theme::pill_badge_style(t, v_gfx)),
-                        text(g.files.first().map(|f| f.name.as_str()).unwrap_or(""))
-                            .size(13.0)
-                            .font(INTER_SEMIBOLD)
-                            .color(t.text_primary),
-                        text(format!(
-                            "({}× {})",
-                            g.files.len(),
-                            format_bytes(g.file_size)
-                        ))
-                        .size(11.0)
-                        .font(MONO_MEDIUM)
-                        .color(t.text_muted),
-                        space::horizontal(),
-                        text(format!("-{}", format_bytes(g.wasted_bytes)))
-                            .size(12.5)
-                            .font(MONO_MEDIUM)
-                            .color(t.warn_text),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center);
+                    .padding([7, 10])
+                    .style(move |_, _| button::Style {
+                        background: None,
+                        text_color: p.text_primary,
+                        ..Default::default()
+                    })
+                    .on_press(Message::ToggleDedupRemove(g.hash.clone(), f.path.clone()));
 
-                    let mut files_col = Column::new().spacing(5);
-                    for f in &g.files {
-                        let remove = app.dedup_remove_set.contains(&f.path);
-                        let badge_bg = if remove { t.danger } else { t.ok };
-                        let badge_fg = if remove { t.danger_text } else { t.ok_text };
+                    let open_btn = button(icons::external(13.0, p.text_muted))
+                        .padding(5)
+                        .style(theme::win_control_btn(p, false))
+                        .on_press(Message::OpenInExplorer(f.path.clone()));
 
-                        let toggle_btn = button(
-                            row![
-                                container(
-                                    text(if remove {
-                                        l.t("XÓA / GỘP", "REMOVE")
-                                    } else {
-                                        l.t("GIỮ LẠI", "KEEP")
-                                    })
-                                    .size(9.5)
-                                    .font(MONO_MEDIUM)
-                                    .color(badge_fg)
-                                )
-                                .padding([2, 7])
-                                .style(theme::pill_badge_style(t, badge_bg)),
-                                text(f.path.clone())
-                                    .size(11.5)
-                                    .font(MONO_MEDIUM)
-                                    .color(if remove {
-                                        t.text_secondary
-                                    } else {
-                                        t.text_primary
-                                    })
-                                    .width(Length::Fill),
-                                text(format_unix_local(f.modified_ts))
-                                    .size(10.5)
-                                    .font(MONO_MEDIUM)
-                                    .color(t.text_muted),
-                            ]
-                            .spacing(10)
+                    let file_row = container(
+                        row![toggle_btn, open_btn]
+                            .spacing(4)
+                            .padding(iced::Padding {
+                                top: 0.0,
+                                right: 6.0,
+                                bottom: 0.0,
+                                left: 0.0,
+                            })
                             .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([7, 10])
-                        .style(move |_, _| button::Style {
-                            background: None,
-                            text_color: t.text_primary,
+                    )
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(if remove {
+                            theme::with_alpha(p.muted_coral, 0.06)
+                        } else {
+                            theme::with_alpha(p.mint_slate, 0.06)
+                        })),
+                        border: Border {
+                            radius: border::Radius::from(8.0),
                             ..Default::default()
-                        })
-                        .on_press(Message::ToggleDedupRemove(g.hash.clone(), f.path.clone()));
+                        },
+                        ..Default::default()
+                    });
 
-                        let open_btn = button(icons::external(13.0, t.text_muted))
-                            .padding(5)
-                            .style(theme::icon_action_btn(t, false))
-                            .on_press(Message::OpenInExplorer(f.path.clone()));
-
-                        let row_alpha = if t.is_dark { 0.08 } else { 0.09 };
-                        let file_row = container(
-                            row![toggle_btn, open_btn]
-                                .spacing(4)
-                                .padding(Padding {
-                                    top: 0.0,
-                                    right: 6.0,
-                                    bottom: 0.0,
-                                    left: 0.0,
-                                })
-                                .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(theme::with_alpha(
-                                badge_bg, row_alpha,
-                            ))),
-                            border: Border {
-                                color: theme::with_alpha(badge_bg, 0.24),
-                                width: 1.0,
-                                radius: border::Radius::from(11.0),
-                            },
-                            ..Default::default()
-                        });
-
-                        files_col = files_col.push(file_row);
-                    }
-
-                    let group_card = container(column![g_header, files_col].spacing(10))
-                        .width(Length::Fill)
-                        .padding(14)
-                        .style(theme::card_style(t));
-                    groups_col = groups_col.push(group_card);
+                    files_col = files_col.push(file_row);
                 }
 
-                if total_groups > shown_groups {
-                    let rem = total_groups - shown_groups;
-                    groups_col = groups_col.push(
-                        container(
-                            button(
-                                text(format!(
-                                    "{} (+{} / {} {})",
-                                    l.t("Tải thêm nhóm trùng lặp", "Load More Duplicate Groups"),
-                                    rem.min(120),
-                                    format_count(rem as u64),
-                                    l.t("nhóm còn lại", "remaining")
-                                ))
-                                .size(12.0)
-                                .font(INTER_MEDIUM),
-                            )
-                            .padding([8, 18])
-                            .style(theme::ghost_pill_btn(t))
-                            .on_press(Message::LoadMoreDedup),
-                        )
-                        .width(Length::Fill)
-                        .padding([8, 0])
-                        .center_x(Length::Fill),
-                    );
-                }
+                let group_card = container(column![g_header, files_col].spacing(10))
+                    .width(Length::Fill)
+                    .padding(14)
+                    .style(theme::card_style(p));
+                groups_col = groups_col.push(group_card);
+            }
 
-                page = page.push(
-                    scrollable(groups_col.padding([0, 4]))
-                        .height(Length::Fill)
-                        .style(theme::scrollable_style(t)),
+            if total_groups > shown_groups {
+                let rem = total_groups - shown_groups;
+                groups_col = groups_col.push(
+                    container(
+                        button(
+                            text(format!(
+                                "{} (+{} / {} {})",
+                                l.t("Tải thêm nhóm trùng lặp", "Load More Duplicate Groups"),
+                                rem.min(120),
+                                format_count(rem as u64),
+                                l.t("nhóm còn lại", "remaining")
+                            ))
+                            .size(12)
+                            .font(INTER_MEDIUM),
+                        )
+                        .padding([8, 18])
+                        .style(theme::ghost_pill_btn(p))
+                        .on_press(Message::LoadMoreDedup),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 0])
+                    .center_x(Length::Fill),
                 );
             }
+
+            page = page.push(
+                scrollable(groups_col.padding([0, 4]))
+                    .height(Length::Fill)
+                    .style(theme::scrollable_style(p)),
+            );
         } else {
             page = page.push(
                 container(
-                    container(
-                        column![
-                            icons::check(38.0, t.ok),
-                            text(l.t(
-                                "Không tìm thấy tệp trùng lặp nào!",
-                                "Zero duplicate files found!"
-                            ))
-                            .size(14.0)
-                            .font(INTER_SEMIBOLD)
-                            .color(t.ok_text),
-                        ]
-                        .spacing(10)
-                        .align_x(Alignment::Center),
-                    )
-                    .padding(28)
-                    .style(theme::card_style(t)),
+                    column![
+                        icons::check(38.0, p.mint_slate),
+                        text(l.t(
+                            "Không tìm thấy tệp trùng lặp nào!",
+                            "Zero duplicate files found!"
+                        ))
+                        .size(14)
+                        .font(INTER_SEMIBOLD)
+                        .color(p.mint_slate),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -559,8 +446,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             );
         }
     } else if app.dedup_scanning {
-        let (stage_label, detail_txt, stats_line, pct) = if let Some(ref p) = app.dedup_progress {
-            let lbl = match p.stage {
+        // Real-time 4-Stage Funnel Telemetry + In-Hero Cancel Button (P2)
+        let (stage_label, detail_txt, pct, live_funnel) = if let Some(ref prog) = app.dedup_progress
+        {
+            let lbl = match prog.stage {
                 1 => l.t(
                     "Tầng 1/4: Thu thập tệp & Lọc Inode",
                     "Stage 1/4: Collecting Files & Inodes",
@@ -578,49 +467,67 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     "Stage 4/4: Assembling Groups",
                 ),
             };
-            let progress_pct = if p.files_total > 0 {
-                let stage_base = match p.stage {
+            let progress_pct = if prog.files_total > 0 {
+                let stage_base = match prog.stage {
                     1 => 5.0,
                     2 => 25.0,
                     3 => 55.0,
                     _ => 95.0,
                 };
-                let stage_span = match p.stage {
+                let stage_span = match prog.stage {
                     2 => 30.0,
                     3 => 40.0,
                     _ => 5.0,
                 };
-                (stage_base + (p.files_processed as f32 / p.files_total as f32) * stage_span)
+                (stage_base + (prog.files_processed as f32 / prog.files_total as f32) * stage_span)
                     .clamp(5.0, 99.0)
             } else {
                 15.0
             };
-            let det = if p.files_total > 0 {
+            let det = if prog.files_total > 0 {
                 format!(
                     "{} / {} {} · {}",
-                    format_count(p.files_processed),
-                    format_count(p.files_total),
+                    format_count(prog.files_processed),
+                    format_count(prog.files_total),
                     l.t("ứng viên", "candidates"),
-                    format_duration(p.elapsed_ms)
+                    format_duration(prog.elapsed_ms)
                 )
             } else {
                 format!(
                     "{} {} · {}",
-                    format_count(p.files_processed),
+                    format_count(prog.files_processed),
                     l.t("tệp đã duyệt", "files scanned"),
-                    format_duration(p.elapsed_ms)
+                    format_duration(prog.elapsed_ms)
                 )
             };
-            let stats = format!(
-                "{}: {} · {}: {} · {}: {}",
-                l.t("Cùng kích thước", "Size matches"),
-                format_count(p.size_candidates),
-                l.t("Pre-Hash", "Pre-Hash"),
-                format_count(p.prehash_candidates),
-                l.t("Nhóm trùng", "Groups"),
-                format_count(p.groups_found),
-            );
-            (lbl, det, stats, progress_pct)
+            let funnel = row![
+                funnel_card(
+                    p,
+                    l.t("1. Ứng viên kích thước", "1. Size Candidates"),
+                    format_count(prog.size_candidates),
+                    p.sage_jade
+                ),
+                funnel_card(
+                    p,
+                    l.t("2. Qua Pre-Hash 4KB", "2. 4KB Pre-Hash"),
+                    format_count(prog.prehash_candidates),
+                    p.soft_violet
+                ),
+                funnel_card(
+                    p,
+                    l.t("3. Nhóm trùng tìm thấy", "3. Duplicate Groups"),
+                    format_count(prog.groups_found),
+                    p.mint_slate
+                ),
+                funnel_card(
+                    p,
+                    l.t("4. Thời gian quét", "4. Elapsed"),
+                    format_duration(prog.elapsed_ms),
+                    p.warm_amber
+                ),
+            ]
+            .spacing(10);
+            (lbl, det, progress_pct, Some(funnel))
         } else {
             (
                 l.t(
@@ -628,10 +535,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     "Initializing 4-Stage SIMD BLAKE3 Pipeline...",
                 ),
                 String::new(),
-                String::new(),
                 6.0,
+                None,
             )
         };
+
+        if let Some(funnel) = live_funnel {
+            page = page.push(funnel);
+        }
 
         let fill_p = (pct.round() as u16).clamp(2, 100);
         let empty_p = 100u16.saturating_sub(fill_p).max(1);
@@ -640,55 +551,53 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 container(space::horizontal())
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
-                    .style(theme::bento_progress_fill_style(v_gfx, t.accent_from)),
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.soft_violet)),
+                        border: Border {
+                            radius: border::Radius::from(999.0),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
                 space::horizontal().width(Length::FillPortion(empty_p)),
             ]
             .width(Length::Fill),
         )
         .width(Length::Fixed(380.0))
         .height(Length::Fixed(6.0))
-        .style(theme::progress_track_style(t));
-
-        let mut progress_col = column![
-            loading_spinner(52.0, app.phase, t),
-            text(stage_label)
-                .size(16.0)
-                .font(INTER_SEMIBOLD)
-                .color(v_txt),
-            bar,
-            text(detail_txt)
-                .size(12.5)
-                .font(MONO_MEDIUM)
-                .color(t.accent_text),
-        ]
-        .spacing(10)
-        .align_x(Alignment::Center);
-
-        if !stats_line.is_empty() {
-            progress_col = progress_col.push(
-                text(stats_line)
-                    .size(11.0)
-                    .font(MONO_MEDIUM)
-                    .color(t.text_secondary),
-            );
-        }
-
-        progress_col = progress_col.push(
-            button(
-                text(l.t("Dừng quét (Esc)", "Cancel Scan (Esc)"))
-                    .size(12.0)
-                    .font(INTER_MEDIUM),
-            )
-            .padding([7, 18])
-            .style(theme::accent_soft_btn(t, t.danger, t.danger_text))
-            .on_press(Message::CancelDedup),
-        );
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.bg_track)),
+            border: Border {
+                radius: border::Radius::from(999.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
 
         page = page.push(
             container(
-                container(progress_col)
-                    .padding(26)
-                    .style(theme::bento_hero_style(t)),
+                column![
+                    icons::brand_orb(56.0),
+                    text(stage_label)
+                        .size(16)
+                        .font(INTER_SEMIBOLD)
+                        .color(p.soft_violet),
+                    bar,
+                    text(detail_txt)
+                        .size(12.5)
+                        .font(MONO_MEDIUM)
+                        .color(p.sage_jade),
+                    button(
+                        text(l.t("Hủy quét trùng lặp (Esc)", "Cancel Dedup Scan (Esc)"))
+                            .size(12)
+                            .font(INTER_MEDIUM)
+                    )
+                    .padding([8, 18])
+                    .style(theme::accent_soft_btn(p, p.muted_coral))
+                    .on_press(Message::CancelDedup),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -698,21 +607,17 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     } else {
         page = page.push(
             container(
-                container(
-                    column![
-                        icons::dedup(42.0, v_gfx),
-                        text(l.t(
-                            "Thêm một hoặc nhiều thư mục rồi nhấn Bắt đầu quét BLAKE3",
-                            "Add one or more folders and click Start BLAKE3 Scan"
-                        ))
-                        .size(13.5)
-                        .color(t.text_secondary),
-                    ]
-                    .spacing(12)
-                    .align_x(Alignment::Center),
-                )
-                .padding(28)
-                .style(theme::card_style(t)),
+                column![
+                    icons::dedup(42.0, p.soft_violet),
+                    text(l.t(
+                        "Thêm một hoặc nhiều thư mục rồi nhấn Bắt đầu quét BLAKE3",
+                        "Add one or more folders and click Start BLAKE3 Scan"
+                    ))
+                    .size(13.5)
+                    .color(p.text_secondary),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -725,20 +630,20 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 }
 
 fn funnel_card<'a>(
-    t: StudioTheme,
+    p: Palette,
     title: &'static str,
     value: String,
     accent: Color,
 ) -> Element<'a, Message> {
-    container(bento_tile(
-        t,
-        14,
+    container(
         column![
-            text(title).size(10.0).font(MONO_MEDIUM).color(t.text_muted),
-            text(value).size(18.0).font(MONO_MEDIUM).color(accent),
+            text(title).size(11).color(p.text_secondary),
+            text(value).size(16).font(MONO_MEDIUM).color(accent),
         ]
         .spacing(4),
-    ))
+    )
     .width(Length::FillPortion(1))
+    .padding([12, 14])
+    .style(theme::card_style(p))
     .into()
 }

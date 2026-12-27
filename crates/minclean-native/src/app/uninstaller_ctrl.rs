@@ -1,19 +1,13 @@
-use super::types::{InstalledAppItem, Message, PendingConfirm, SortDir, UninstSort};
-use super::MinCleanApp;
+use super::{InstalledAppItem, Message, MinCleanApp};
 use iced::widget::image;
 use iced::Task;
-use minclean_core::uninstaller::{self, InstalledAppDto, LeftoverKind};
+use minclean_core::audit;
+use minclean_core::cleaner::DeleteMode;
+use minclean_core::uninstaller::{self, InstalledAppDto, LeftoverScanReport};
 
 impl MinCleanApp {
-    fn find_installed_app(&self, app_id: &str) -> Option<InstalledAppDto> {
-        self.installed_apps
-            .iter()
-            .find(|i| i.app.id == app_id)
-            .map(|i| i.app.clone())
-    }
-
-    pub(super) fn handle_uninstaller(&mut self, msg: Message) -> Task<Message> {
-        match msg {
+    pub(super) fn handle_uninstaller_message(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::RefreshInstalledApps => {
                 self.uninst_loading = true;
                 let arena_opt = self.arena.clone();
@@ -30,30 +24,18 @@ impl MinCleanApp {
             }
             Message::InstalledAppsLoaded(list) => {
                 self.uninst_loading = false;
-                // H6 FIX: Move RGBA bytes into `image::Handle` and drop `app.icon` to halve RAM usage
                 self.installed_apps = list
                     .into_iter()
-                    .map(|mut app| {
-                        let icon_handle = app
-                            .icon
-                            .take()
-                            .map(|ic| image::Handle::from_rgba(ic.width, ic.height, ic.rgba));
+                    .map(|app| {
+                        let icon_handle = app.icon.as_ref().map(|ic| {
+                            image::Handle::from_rgba(ic.width, ic.height, ic.rgba.clone())
+                        });
                         InstalledAppItem { app, icon_handle }
                     })
                     .collect();
 
-                // C3 FIX: Only mark `just_uninstalled = true` if the app actually disappeared
-                // from the freshly refreshed installed-apps inventory!
                 if let Some(target_app) = self.uninst_pending_leftover_app.take() {
-                    let still_installed = self.installed_apps.iter().any(|i| {
-                        i.app.id == target_app.id
-                            || (!target_app.display_name.is_empty()
-                                && i.app
-                                    .display_name
-                                    .eq_ignore_ascii_case(&target_app.display_name)
-                                && i.app.hive == target_app.hive)
-                    });
-                    return self.spawn_leftover_scan(target_app, !still_installed);
+                    return self.update(Message::ScanAppLeftovers(target_app, true));
                 }
                 Task::none()
             }
@@ -62,34 +44,23 @@ impl MinCleanApp {
                 Task::none()
             }
             Message::SetUninstSort(s) => {
-                if self.uninst_sort == s {
-                    self.uninst_sort_dir = self.uninst_sort_dir.toggle();
-                } else {
-                    self.uninst_sort = s;
-                    self.uninst_sort_dir = match s {
-                        UninstSort::Name => SortDir::Asc,
-                        UninstSort::Size | UninstSort::Date => SortDir::Desc,
-                    };
-                }
+                self.uninst_sort = s;
                 Task::none()
             }
             Message::SetUninstFilter(f) => {
                 self.uninst_filter = f;
                 Task::none()
             }
-            Message::LaunchAppUninstall(app_id, quiet) => {
+            Message::LaunchAppUninstall(app_dto, prefer_quiet) => {
                 if self.uninst_busy_id.is_some() {
                     return Task::none();
                 }
-                let Some(app_dto) = self.find_installed_app(&app_id) else {
-                    return Task::none();
-                };
                 self.uninst_busy_id = Some(app_dto.id.clone());
                 let target = app_dto.clone();
                 Task::perform(
                     async move {
                         let res = tokio::task::spawn_blocking(move || {
-                            uninstaller::run_native_uninstaller(&target, quiet)
+                            uninstaller::run_native_uninstaller(&target, prefer_quiet)
                         })
                         .await
                         .map_err(|e| format!("{e}"))
@@ -111,49 +82,39 @@ impl MinCleanApp {
                             "Uninstaller was cancelled by the user.",
                         ),
                     ),
-                    // C3 FIX: Non-success exit codes (e.g. 1603 MSI error) must NEVER auto-select leftovers!
-                    Ok(code) if !uninstaller::is_uninstall_success_code(code) => {
-                        let msg = format!(
-                            "{} (exit code {code})",
-                            self.lang.t(
-                                "Trình gỡ cài đặt kết thúc với mã lỗi — chưa tự động chọn tàn dư",
-                                "Uninstaller exited with error — skipped auto leftover selection"
-                            )
-                        );
-                        let t1 = self.push_toast(true, false, msg);
-                        let t2 = self.update(Message::RefreshInstalledApps);
-                        Task::batch([t1, t2])
-                    }
                     Ok(_) => {
                         self.uninst_pending_leftover_app = Some(app_dto);
                         self.update(Message::RefreshInstalledApps)
                     }
                 }
             }
-            Message::ScanAppLeftovers(app_id, just_uninstalled) => {
-                if self.uninst_leftover_scanning {
-                    return Task::none();
-                }
-                let Some(app_dto) = self.find_installed_app(&app_id) else {
-                    return Task::none();
-                };
-                self.spawn_leftover_scan(app_dto, just_uninstalled)
+            Message::ScanAppLeftovers(app_dto, just_uninstalled) => {
+                let all_apps: Vec<InstalledAppDto> =
+                    self.installed_apps.iter().map(|i| i.app.clone()).collect();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            uninstaller::scan_app_leftovers(&app_dto, &all_apps, just_uninstalled)
+                        })
+                        .await
+                        .unwrap_or(LeftoverScanReport {
+                            app_name: String::new(),
+                            publisher_protected: false,
+                            items: Vec::new(),
+                        })
+                    },
+                    Message::LeftoversLoaded,
+                )
             }
-            Message::LeftoversLoaded(res) => {
-                self.uninst_leftover_scanning = false;
-                match res {
-                    Ok(report) => {
-                        self.leftover_selected = report
-                            .items
-                            .iter()
-                            .filter(|i| i.default_selected)
-                            .map(|i| i.id.clone())
-                            .collect();
-                        self.leftover_report = Some(report);
-                        Task::none()
-                    }
-                    Err(e) => self.push_toast(true, false, e),
-                }
+            Message::LeftoversLoaded(report) => {
+                self.leftover_selected = report
+                    .items
+                    .iter()
+                    .filter(|i| i.default_selected)
+                    .map(|i| i.id.clone())
+                    .collect();
+                self.leftover_report = Some(report);
+                Task::none()
             }
             Message::ToggleLeftoverSelect(id) => {
                 if !self.leftover_selected.remove(&id) {
@@ -176,53 +137,62 @@ impl MinCleanApp {
                 self.leftover_selected.clear();
                 Task::none()
             }
-            // C3 FIX: Route leftover deletion through explicit Confirmation Modal with item count & bytes
-            Message::RequestCleanLeftovers => {
-                let Some(ref report) = self.leftover_report else {
+            Message::ExecuteLeftoverClean => {
+                let Some(report) = self.leftover_report.take() else {
                     return Task::none();
                 };
                 let chosen: Vec<_> = report
                     .items
-                    .iter()
+                    .into_iter()
                     .filter(|i| self.leftover_selected.contains(&i.id))
-                    .cloned()
                     .collect();
-                if chosen.is_empty() {
-                    return Task::none();
-                }
-                let bytes: u64 = chosen
-                    .iter()
-                    .filter(|i| !matches!(i.kind, LeftoverKind::Registry))
-                    .map(|i| i.size_bytes)
-                    .sum();
-                self.pending_confirm = Some(PendingConfirm::CleanLeftovers {
-                    app_name: report.app_name.clone(),
-                    items: chosen,
-                    bytes,
-                });
-                Task::none()
+                let app_name = report.app_name;
+                self.leftover_selected.clear();
+                self.busy_modal = true;
+                self.busy_label = self
+                    .lang
+                    .t(
+                        "Đang sao lưu .reg & dọn tàn dư...",
+                        "Backing up .reg & cleaning leftovers...",
+                    )
+                    .to_string();
+
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let (out, backup) = uninstaller::clean_selected_leftovers(
+                                &app_name,
+                                &chosen,
+                                DeleteMode::RecycleBin,
+                            );
+                            if out.items_removed > 0 || out.bytes_reclaimed > 0 {
+                                audit::record_audit(
+                                    "uninstaller",
+                                    if backup.is_some() {
+                                        "registry_and_files"
+                                    } else {
+                                        "recycle_bin"
+                                    },
+                                    format!("Leftovers: {app_name}"),
+                                    out.items_removed,
+                                    out.bytes_reclaimed,
+                                    out.skipped_locked,
+                                    backup,
+                                );
+                            }
+                            Ok(out)
+                        })
+                        .await
+                        .map_err(|e| format!("{e}"))?
+                    },
+                    |result| Message::ActionCompleted {
+                        module: "uninstaller".to_string(),
+                        deleted_node_ids: Vec::new(),
+                        result,
+                    },
+                )
             }
             _ => Task::none(),
         }
-    }
-
-    fn spawn_leftover_scan(
-        &mut self,
-        app_dto: InstalledAppDto,
-        just_uninstalled: bool,
-    ) -> Task<Message> {
-        self.uninst_leftover_scanning = true;
-        let all_apps: Vec<InstalledAppDto> =
-            self.installed_apps.iter().map(|i| i.app.clone()).collect();
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    uninstaller::scan_app_leftovers(&app_dto, &all_apps, just_uninstalled)
-                })
-                .await
-                .map_err(|e| format!("Leftover scan failed: {e}"))
-            },
-            Message::LeftoversLoaded,
-        )
     }
 }

@@ -2,33 +2,32 @@
 
 All notable changes to **MinClean** are documented in this file.
 
+## [0.7.0] — Calm Disk Telemetry Studio (Sequoia Craft), Warm Porcelain Light Mode & Deep Safety Audit
+
+### Added
+- **Calm Disk Telemetry Studio UI**: Complete decoupled native `Iced 0.14` redesign in **Slate Charcoal (`#111514`) + Sage Jade (`#22A374`/`#19875F`) + Mint Slate (`#4F7B78`)** with `1px` top specular hairlines, Forest Jade Satin primary actions, 5 semantic muted navigation icons, and Frame-0 synchronous `MinLogo v2.0` RGBA rendering across `minclean-native`, `minclean-setup`, and PE icons.
+- **Warm Porcelain Light Mode**: Full first-class light palette (`#F4F2EC` + Forest Sage `#17855D`) across all views, GPU-cached `Sunburst` and `Treemap` charts, and `minclean-setup` installer/uninstaller (auto-synced with Windows `AppsUseLightTheme` + manual `DARK`/`LIGHT` toggle and dynamic DWM border/titlebar theme sync).
+- **Power Tools Wired to UI**:
+  - Searchable **Command Palette (`Ctrl+K`)** with keyboard navigation (`↑`/`↓`/`Enter`/`Esc`) and global shortcuts (`Ctrl+F`, `Ctrl+1..6`, `Alt+←`/`Backspace`, `F5`).
+  - **Disk Analyzer**: `Folders | Largest Files` switcher (`FileArena::top_largest_files`), multi-select batch delete with Recycle Bin/Permanent/Dry-Run bar, and `CompactOS`, `Sparse`, `Hardlink ×N`, `DEV` metadata badges.
+  - **Structured Dry-Run Summary Modal**: Non-destructive preview dialog with direct **Proceed to Clean** CTA for System Cleaner and Analyzer batch cleanup.
+  - **Deep Uninstaller**: Per-app **Quiet Uninstall** button (`QuietUninstallString`) and individual `.reg` backup deletion (`delete_reg_backup`) in Settings.
+  - **Dev Hygiene & Dedup & Settings**: Live Dev Hygiene text filter + dynamic ecosystem pills + 1-click **Copy CLI** for global caches; live 4-stage BLAKE3 Dedup funnel stats + Cancel button; paginated Audit Log (**Load More +50**); and periodic 6-hour background auto-update check.
+- **Win11 Frameless Guard & CI**: Idempotent `WM_STYLECHANGING` Win32 subclass guard in `minclean-native`, Per-Monitor DPI v2 manifest, `.github/workflows/ci.yml` (`fmt`, `clippy -D warnings`, `test`), and Clippy/fmt gates in `release.yml`.
+
+### Fixed
+- **Critical Cleaner Safety Bug**: Isolating Recycle Bin (`win_recycle_bin`) from other selected targets so checking Recycle Bin alongside Temp/Cache never escalates Temp/Cache into `DeleteMode::Permanent`.
+- **SFX Installer & Win32 Hardening**: Clamped `minclean-release` & `minclean-setup` LZMA2 dictionary size to `8 MiB` for presets `7..=9`; eliminated `&mut WindowCtx` mutable-aliasing UB in `minclean-setup` `wnd_proc` via `RefCell` + deferred Win32/COM commands; added crash-safe `.bak` atomic binary swap with retry & rollback; gated `WM_TIMER` to active install/uninstall animation (**0% idle CPU**).
+- **Updater & Settings Integrity**: Added `update_gen` race guard for cancelled OTA downloads; replaced `cmd.exe /C start` with `minclean_core::platform::open_url_safe`; persisted `dedup_permanent` and preserved all extended `AppSettings` fields across saves.
+- **Architecture & Hygiene**: Modularized monolithic `app.rs` (3,380 lines) into 10 focused submodules under `crates/minclean-native/src/app/`, zero external UI vendor dependencies, zero Clippy warnings, and zero dead-code markers.
+
 ## [0.6.0] — Power Tools, Safety Kernel Hardening & 0% Idle CPU
 
 ### Added
-- **Upgraded Command Palette (`Ctrl+K`)**: Live auto-focused search input, `↑`/`↓` keyboard navigation, `Enter` execution, and full command catalog (switch tabs, scan drives/custom folder, Smart Clean, refresh Global Caches, check updates, elevate Admin, toggle VI/EN, switch all 5 Material Theme Modes, Acrylic/ClearGlass blur, pin Dock).
-- **Disk Analyzer Power Features**:
-  - **Largest Files** mode (`Folders` | `Largest Files` toggle) powered by `FileArena::top_largest_files`.
-  - **Multi-Select Batch Delete** with Recycle Bin, Permanent Delete, and **Dry-Run Preview**.
-  - **Up (`↑`)** and **Home (`⌂`)** navigation controls, Asc/Desc sort indicators, filter clear (`×`), empty filter states, and `FileNode` metadata badges (`CompactOS`, `Sparse`, `Hardlink ×N`, modified time, subfolder counts).
-- **Structured Dry-Run Summary Modal**: Unified non-destructive preview for System Cleaner, Dev Hygiene, BLAKE3 Deduplicator, and Disk Analyzer.
-- **Full Keyboard Shortcuts**: `Ctrl+K` (Command Palette), `Ctrl+F` (focus active search box), `Ctrl+1..6` (switch tabs), `Alt+←` / `Backspace` (zoom out), `F5` (rescan), `Enter` (confirm modal), `Esc` (dismiss modal / cancel active scan).
-- **Dev Hygiene & BLAKE3 Dedup Upgrades**: Live search & ecosystem filter pills, standalone **Refresh Global Caches**, 1-click **Copy CLI** commands for read-only telemetry (Docker/WSL2/Conda/pnpm), live 4-stage dedup funnel stats (`size_candidates`, `prehash_candidates`, `groups_found`) + Cancel button in progress card.
-- **Deep Uninstaller Upgrades**: **Quiet Uninstall** option when `QuietUninstallString` is present, confirmation modal with selected leftover count & total bytes before cleanup, and normalized multi-format install date sorting.
-- **Settings & Audit Log Upgrades**: Delete old `.reg` backups with confirmation, Audit Log pagination ("Load More") + 1-click `.reg` backup restore shortcut, 6-hour periodic background auto-update timer, and 100% VI/EN localization.
-- **Per-Monitor DPI v2 Manifest** embedded into `MinClean.exe` and automated **GitHub Actions PR CI** (`.github/workflows/ci.yml`).
+- **Upgraded Command Palette (`Ctrl+K`)**: Live auto-focused search input, `↑`/`↓` keyboard navigation, `Enter` execution, and full command catalog.
+- **Disk Analyzer Power Features**: **Largest Files** mode (`FileArena::top_largest_files`), **Multi-Select Batch Delete**, **Dry-Run Preview**, and `FileNode` metadata badges (`CompactOS`, `Sparse`, `Hardlink ×N`).
+- **Safety Kernel Hardening**: Blocks deleting any parent folder containing `.git`, `.ssh`, `.gnupg`, `.env*`, `id_rsa`, `id_ed25519`, or Custom Protected Folders; resolves 8.3 short paths & intermediate symlinks via `GetFinalPathNameByHandleW`; enforces strict HTTPS redirect & Ed25519 + BLAKE3 validation.
 
-### Fixed
-- **Safety Kernel Hardening**: Blocks deleting any parent folder containing `.git`, `.ssh`, `.gnupg`, `.env*`, `id_rsa`, `id_ed25519`, or user Custom Protected Folders (uniformly across `RecycleBin`, `Permanent`, and `DryRun`); resolves 8.3 short paths & intermediate symlinks/junctions via `GetFinalPathNameByHandleW`; blocks symlink traversal in `clean_directory_contents`.
-- **Correctness & Security**:
-  - Checking Recycle Bin in System Cleaner no longer escalates other selected targets to Permanent delete; Recycle Bin executes first.
-  - Registry backup/delete canonicalizes full hive names (`HKEY_LOCAL_MACHINE\...`), strictly allowlists `HKLM`/`HKCU`, blocks `Run`/`RunOnce`/`Shell Folders`, and cleans up orphaned `.reg` files on failure.
-  - Auto-updater rejects `@` userinfo URL spoofing, validates every HTTP redirect hop manually, opens release URLs safely via Win32 `ShellExecuteW` (replacing `cmd /C start`), forwards custom `/D=<install_dir>`, and fences cancelled downloads with `update_gen`.
-  - Fixed `$MFT` extension record VCN byte-offset mapping, sparse/CompactOS fallback size measurement via `GetCompressedFileSizeW`, and Breadth-First layout budget allocation for Treemap & Sunburst.
-  - Fixed `minclean-release` LZMA2 dictionary cap (`8 MiB`) so presets `7..=9` remain 100% extractable by `minclean-setup`.
-  - Eliminated Rust mutable-aliasing UB in `minclean-setup` `WindowCtx` (`RefCell` + deferred modal actions), crash-safe atomic binary swap with rollback, and dual-scope uninstaller self-detection.
-- **Performance & Memory**:
-  - Removed continuous 33ms idle animation timer (**0% idle CPU**); GPU-cached `OverviewSunburst`; cached Analyzer child list; moved Audit Log / `.reg` listing and settings saves off the UI thread; dropped duplicate `InstalledAppDto` icon buffers and duplicate font files (~2.9 MiB saved).
+## [0.5.0] — Spatial Bento & DirectComposition Glass
 
-## [0.5.0] — MinDesign v3.2 VisionOS Spatial Bento
-
-- Introduced MinDesign v3.2 Spatial Bento layout, Left Hover-Expand Floating Pill Dock, 5 Material Theme Modes, and authentic Windows 11 DWM Acrylic & ClearGlass (0-Blur) transparency via DX12 DirectComposition.
+- Introduced Spatial Bento layout, Floating Pill Dock, Material Theme Modes, and Windows 11 DWM transparency via DX12 DirectComposition.

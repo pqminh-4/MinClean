@@ -1,5 +1,41 @@
-use iced::widget::svg;
-use iced::{Color, Length};
+use iced::widget::{image, svg};
+use iced::{Color, ContentFit, Element, Length};
+use std::sync::OnceLock;
+
+const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/icons/icon.png");
+
+fn decoded_brand_handle() -> image::Handle {
+    static HANDLE: OnceLock<image::Handle> = OnceLock::new();
+    HANDLE
+        .get_or_init(|| {
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(BRAND_LOGO_PNG));
+            decoder
+                .set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            if let Ok(mut reader) = decoder.read_info() {
+                let mut buf = vec![0u8; reader.output_buffer_size()];
+                if let Ok(info) = reader.next_frame(&mut buf) {
+                    let raw = &buf[..info.buffer_size()];
+                    let rgba = match info.color_type {
+                        png::ColorType::Rgba => raw.to_vec(),
+                        png::ColorType::Rgb => {
+                            let mut out =
+                                Vec::with_capacity((info.width * info.height * 4) as usize);
+                            for c in raw.as_chunks::<3>().0 {
+                                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                            }
+                            out
+                        }
+                        _ => Vec::new(),
+                    };
+                    if !rgba.is_empty() {
+                        return image::Handle::from_rgba(info.width, info.height, rgba);
+                    }
+                }
+            }
+            image::Handle::from_bytes(BRAND_LOGO_PNG)
+        })
+        .clone()
+}
 
 fn icon_widget(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'static> {
     svg(svg::Handle::from_memory(bytes))
@@ -23,10 +59,15 @@ const SVG_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const SVG_EXTERNAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>"##;
 const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>"##;
 const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>"##;
+const SVG_MINIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>"##;
+const SVG_MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>"##;
 const SVG_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>"##;
 const SVG_UPDATE_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>"##;
 const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"##;
-const SVG_BRAND_ORB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2EC9FA"/><stop offset="50%" stop-color="#1DDA9F"/><stop offset="100%" stop-color="#8B70FA"/></linearGradient></defs><circle cx="16" cy="16" r="13" fill="url(#g)" opacity="0.22"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="url(#g)" stroke-width="3.2" stroke-dasharray="48 16"/><circle cx="16" cy="16" r="3.2" fill="#F3F5FA"/></svg>"##;
+const SVG_SUN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>"##;
+const SVG_MOON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.7 6.7 0 0 0 11 11z"/></svg>"##;
+const SVG_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"##;
+const SVG_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
 
 pub fn drive(size: f32, color: Color) -> svg::Svg<'static> {
     icon_widget(SVG_DRIVE, size, color)
@@ -73,6 +114,12 @@ pub fn refresh(size: f32, color: Color) -> svg::Svg<'static> {
 pub fn check(size: f32, color: Color) -> svg::Svg<'static> {
     icon_widget(SVG_CHECK, size, color)
 }
+pub fn minimize(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_MINIMIZE, size, color)
+}
+pub fn maximize(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_MAXIMIZE, size, color)
+}
 pub fn close(size: f32, color: Color) -> svg::Svg<'static> {
     icon_widget(SVG_CLOSE, size, color)
 }
@@ -82,9 +129,24 @@ pub fn update_up(size: f32, color: Color) -> svg::Svg<'static> {
 pub fn download(size: f32, color: Color) -> svg::Svg<'static> {
     icon_widget(SVG_DOWNLOAD, size, color)
 }
+pub fn sun(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SUN, size, color)
+}
+pub fn moon(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_MOON, size, color)
+}
+pub fn search(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SEARCH, size, color)
+}
+pub fn copy(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_COPY, size, color)
+}
 
-pub fn brand_orb(size: f32) -> svg::Svg<'static> {
-    svg(svg::Handle::from_memory(SVG_BRAND_ORB))
+/// Official MinLogo v2.0 mark for MinClean.
+pub fn brand_orb<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
+    image::Image::new(decoded_brand_handle())
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
+        .content_fit(ContentFit::Contain)
+        .into()
 }

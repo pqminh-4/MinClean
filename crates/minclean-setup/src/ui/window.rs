@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use crate::ops::config::InstallScope;
+use crate::ops::config::{InstallScope, Lang};
 use crate::ops::win32_ops::{self, InstallStage, ProgressUpdate};
 use crate::sfx::SfxTrailer;
 use crate::ui::canvas::{Canvas, RenderAssets, UiRect};
@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, TranslateMessage, GWLP_USERDATA, HTCAPTION, IDC_ARROW, IDC_HAND, MSG, SWP_NOZORDER,
-    SW_MINIMIZE, SW_SHOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    SW_MINIMIZE, SW_SHOW, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER,
     WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
@@ -62,7 +62,6 @@ enum WindowMode {
         trailer: SfxTrailer,
         self_exe: PathBuf,
         auto_start: bool,
-        auto_launched: bool,
     },
     Uninstaller {
         state: UninstallerState,
@@ -72,17 +71,29 @@ enum WindowMode {
     },
 }
 
-/// Deferred Win32 side effects executed AFTER releasing the `RefCell<WindowCtx>` borrow,
-/// preventing Rust mutable-aliasing UB when modal Win32 APIs re-enter `wnd_proc`.
-enum DeferredAction {
+enum WindowCommand {
     None,
     Drag,
     Minimize,
     Close,
-    BrowseFolder(String),
-    RelaunchElevated(Vec<String>),
-    CloseRunningAndInstall(PathBuf),
-    LaunchAppAndClose(PathBuf),
+    BrowseFolder {
+        title: &'static str,
+    },
+    ElevateAndClose {
+        args: Vec<String>,
+    },
+    LaunchUninstallWorkerAndClose {
+        install_dir: PathBuf,
+        scope: InstallScope,
+        purge_data: bool,
+        lang: Lang,
+    },
+    CloseRunningAndInstall {
+        target_exe: PathBuf,
+    },
+    LaunchAppAndClose {
+        install_dir: PathBuf,
+    },
 }
 
 struct WindowCtx {
@@ -94,13 +105,13 @@ struct WindowCtx {
     assets: RenderAssets,
     bgra_buf: Vec<u8>,
     tracking_leave: bool,
-    timer_active: bool,
+    anim_timer_active: bool,
     mode: WindowMode,
     events: Arc<Mutex<Vec<WorkerEvent>>>,
 }
 
 impl WindowCtx {
-    fn is_busy(&self) -> bool {
+    fn needs_animation(&self) -> bool {
         match &self.mode {
             WindowMode::Installer { state, .. } => {
                 matches!(state.screen, InstallerScreen::Installing { .. })
@@ -112,18 +123,29 @@ impl WindowCtx {
     }
 
     fn sync_anim_timer(&mut self) {
-        let want = self.is_busy();
-        if want && !self.timer_active {
+        let want = self.needs_animation();
+        if want && !self.anim_timer_active {
             unsafe {
                 SetTimer(self.hwnd, TIMER_ANIM_ID, 33, None);
             }
-            self.timer_active = true;
-        } else if !want && self.timer_active {
+            self.anim_timer_active = true;
+        } else if !want && self.anim_timer_active {
             unsafe {
                 KillTimer(self.hwnd, TIMER_ANIM_ID);
             }
-            self.timer_active = false;
+            self.anim_timer_active = false;
         }
+    }
+
+    fn is_light_mode(&self) -> bool {
+        match &self.mode {
+            WindowMode::Installer { state, .. } => state.light_mode,
+            WindowMode::Uninstaller { state, .. } => state.light_mode,
+        }
+    }
+
+    fn apply_dwm_theme(&self) {
+        apply_setup_dwm_chrome(self.hwnd, self.is_light_mode());
     }
 
     fn redraw(&mut self) {
@@ -213,49 +235,16 @@ impl WindowCtx {
         }
     }
 
-    fn start_install_worker(&mut self) -> DeferredAction {
-        let WindowMode::Installer {
-            state, auto_start, ..
-        } = &mut self.mode
-        else {
-            return DeferredAction::None;
+    fn start_install_worker(&mut self) -> WindowCommand {
+        let WindowMode::Installer { state, .. } = &mut self.mode else {
+            return WindowCommand::None;
         };
 
-        // Re-check disk space and UAC right before installing
+        // Check UAC first if All-Users or protected folder
         state.refresh_disk_and_uac();
-        if !state.has_enough_space() {
-            state.screen = InstallerScreen::Error(
-                state
-                    .opts
-                    .lang
-                    .t(
-                        "Ổ đĩa đích không đủ dung lượng trống để cài đặt MinClean.",
-                        "Insufficient free disk space on the target drive to install MinClean.",
-                    )
-                    .to_string(),
-            );
-            self.redraw();
-            return DeferredAction::None;
-        }
         if state.needs_uac {
-            // Prevent infinite relaunch loop if launched with --elevated-install without admin token
-            if *auto_start {
-                *auto_start = false;
-                state.screen = InstallerScreen::Error(
-                    state
-                        .opts
-                        .lang
-                        .t(
-                            "Không thể nhận quyền Quản trị viên (UAC) để ghi vào thư mục đã chọn.",
-                            "Administrator elevation (UAC) is required to write to the selected folder.",
-                        )
-                        .to_string(),
-                );
-                self.redraw();
-                return DeferredAction::None;
-            }
             let args = state.opts.to_elevated_args();
-            return DeferredAction::RelaunchElevated(args);
+            return WindowCommand::ElevateAndClose { args };
         }
 
         // Check if MinClean.exe is running at target directory
@@ -263,11 +252,11 @@ impl WindowCtx {
         if target_exe.exists() && !win32_ops::find_running_minclean_pids(&target_exe).is_empty() {
             state.screen = InstallerScreen::RunningLock;
             self.redraw();
-            return DeferredAction::None;
+            return WindowCommand::None;
         }
 
         self.spawn_install_thread_unchecked();
-        DeferredAction::None
+        WindowCommand::None
     }
 
     fn spawn_install_thread_unchecked(&mut self) {
@@ -315,33 +304,18 @@ impl WindowCtx {
         });
     }
 
-    fn start_uninstall_action(&mut self) -> DeferredAction {
+    fn start_uninstall_action(&mut self) -> WindowCommand {
         let WindowMode::Uninstaller {
             state,
             is_worker_mode,
-            auto_start,
             ..
         } = &mut self.mode
         else {
-            return DeferredAction::None;
+            return WindowCommand::None;
         };
 
         // Elevate on demand if uninstalling All-Users (HKLM) while non-Admin
         if state.needs_uac {
-            if *auto_start {
-                *auto_start = false;
-                state.screen = UninstallerScreen::Error(
-                    state
-                        .lang
-                        .t(
-                            "Cần quyền Quản trị viên (UAC) để gỡ cài đặt bản Mọi người dùng.",
-                            "Administrator elevation (UAC) is required to uninstall All-Users setup.",
-                        )
-                        .to_string(),
-                );
-                self.redraw();
-                return DeferredAction::None;
-            }
             let args = vec![
                 "--elevated-uninstall".to_string(),
                 "--purge-data".to_string(),
@@ -349,26 +323,18 @@ impl WindowCtx {
                 "--lang".to_string(),
                 state.lang.code().to_string(),
             ];
-            return DeferredAction::RelaunchElevated(args);
+            return WindowCommand::ElevateAndClose { args };
         }
 
         // If we are running directly from $INSTDIR\Uninstall.exe, hand off to a temp worker copy
         // so Uninstall.exe itself can be deleted without a Windows file lock!
         if !*is_worker_mode {
-            match win32_ops::spawn_self_deleting_uninstall_worker(
-                &state.install_dir,
-                state.scope,
-                state.purge_data,
-                false,
-                state.lang,
-            ) {
-                Ok(_child) => return DeferredAction::Close,
-                Err(e) => {
-                    state.screen = UninstallerScreen::Error(e);
-                    self.redraw();
-                    return DeferredAction::None;
-                }
-            }
+            return WindowCommand::LaunchUninstallWorkerAndClose {
+                install_dir: state.install_dir.clone(),
+                scope: state.scope,
+                purge_data: state.purge_data,
+                lang: state.lang,
+            };
         }
 
         // Already running in temp worker copy -> execute removal on background thread
@@ -398,7 +364,15 @@ impl WindowCtx {
                 let _ = PostMessageW(hwnd_raw as HWND, WM_WORKER_EVENT, 0, 0);
             }
         });
-        DeferredAction::None
+        WindowCommand::None
+    }
+
+    fn set_error_screen(&mut self, err: String) {
+        match &mut self.mode {
+            WindowMode::Installer { state, .. } => state.screen = InstallerScreen::Error(err),
+            WindowMode::Uninstaller { state, .. } => state.screen = UninstallerScreen::Error(err),
+        }
+        self.redraw();
     }
 
     fn drain_worker_events(&mut self) {
@@ -419,20 +393,8 @@ impl WindowCtx {
                         progress: upd.fraction,
                     };
                 }
-                (
-                    WindowMode::Installer {
-                        state,
-                        auto_launched,
-                        ..
-                    },
-                    WorkerEvent::InstallDone,
-                ) => {
+                (WindowMode::Installer { state, .. }, WorkerEvent::InstallDone) => {
                     state.screen = InstallerScreen::Done;
-                    // Honor user's "Launch MinClean after setup" toggle automatically on completion!
-                    if state.opts.launch_after && !*auto_launched {
-                        *auto_launched = true;
-                        let _ = win32_ops::launch_installed_app(&state.opts.install_dir);
-                    }
                 }
                 (WindowMode::Installer { state, .. }, WorkerEvent::InstallFailed(e)) => {
                     state.screen = InstallerScreen::Error(e);
@@ -457,6 +419,7 @@ impl WindowCtx {
         let ly = py / self.scale;
         let changed = match &mut self.mode {
             WindowMode::Installer { state, hits, .. } => {
+                // Reverse search so top-most buttons win over DragBar
                 let hit = hits
                     .iter()
                     .rev()
@@ -488,28 +451,40 @@ impl WindowCtx {
         }
     }
 
-    fn handle_click(&mut self, px: f32, py: f32) -> DeferredAction {
+    fn handle_click(&mut self, px: f32, py: f32) -> WindowCommand {
         let lx = px / self.scale;
         let ly = py / self.scale;
 
+        enum Action {
+            None,
+            Drag,
+            Minimize,
+            Close,
+            StartInstall,
+            CloseRunningAndInstall,
+            BrowseFolder,
+            LaunchApp,
+            StartUninstall,
+        }
+
+        let mut action = Action::None;
         let mut needs_redraw = false;
-        let mut start_install = false;
-        let mut start_uninstall = false;
-        let mut deferred = DeferredAction::None;
 
         match &mut self.mode {
             WindowMode::Installer { state, hits, .. } => {
                 if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
                     match *hit {
-                        InstallerHit::DragBar => deferred = DeferredAction::Drag,
+                        InstallerHit::DragBar => action = Action::Drag,
+                        InstallerHit::ThemeToggle => {
+                            state.light_mode = !state.light_mode;
+                            needs_redraw = true;
+                        }
                         InstallerHit::LangToggle => {
                             state.opts.lang = state.opts.lang.toggle();
                             needs_redraw = true;
                         }
-                        InstallerHit::Minimize => deferred = DeferredAction::Minimize,
-                        InstallerHit::Close | InstallerHit::Cancel => {
-                            deferred = DeferredAction::Close;
-                        }
+                        InstallerHit::Minimize => action = Action::Minimize,
+                        InstallerHit::Close | InstallerHit::Cancel => action = Action::Close,
                         InstallerHit::ScopeUser => {
                             if state.opts.scope != InstallScope::CurrentUser {
                                 state.opts.scope = InstallScope::CurrentUser;
@@ -528,17 +503,7 @@ impl WindowCtx {
                                 needs_redraw = true;
                             }
                         }
-                        InstallerHit::BrowseDir => {
-                            let title = state
-                                .opts
-                                .lang
-                                .t(
-                                    "Chọn thư mục cài đặt MinClean",
-                                    "Select MinClean Install Folder",
-                                )
-                                .to_string();
-                            deferred = DeferredAction::BrowseFolder(title);
-                        }
+                        InstallerHit::BrowseDir => action = Action::BrowseFolder,
                         InstallerHit::ToggleDesktop => {
                             state.opts.desktop_shortcut = !state.opts.desktop_shortcut;
                             needs_redraw = true;
@@ -555,115 +520,143 @@ impl WindowCtx {
                             state.opts.launch_after = !state.opts.launch_after;
                             needs_redraw = true;
                         }
-                        InstallerHit::PrimaryAction => start_install = true,
+                        InstallerHit::PrimaryAction => action = Action::StartInstall,
                         InstallerHit::CloseRunningAndContinue => {
-                            deferred = DeferredAction::CloseRunningAndInstall(
-                                state.opts.install_dir.join("MinClean.exe"),
-                            );
+                            action = Action::CloseRunningAndInstall;
                         }
                         InstallerHit::BackToReady | InstallerHit::Retry => {
                             state.screen = InstallerScreen::Ready;
                             state.refresh_disk_and_uac();
                             needs_redraw = true;
                         }
-                        InstallerHit::LaunchNow => {
-                            deferred =
-                                DeferredAction::LaunchAppAndClose(state.opts.install_dir.clone());
-                        }
+                        InstallerHit::LaunchNow => action = Action::LaunchApp,
                     }
                 }
             }
             WindowMode::Uninstaller { state, hits, .. } => {
                 if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
                     match *hit {
-                        UninstallerHit::DragBar => deferred = DeferredAction::Drag,
+                        UninstallerHit::DragBar => action = Action::Drag,
+                        UninstallerHit::ThemeToggle => {
+                            state.light_mode = !state.light_mode;
+                            needs_redraw = true;
+                        }
                         UninstallerHit::LangToggle => {
                             state.lang = state.lang.toggle();
                             needs_redraw = true;
                         }
-                        UninstallerHit::Minimize => deferred = DeferredAction::Minimize,
+                        UninstallerHit::Minimize => action = Action::Minimize,
                         UninstallerHit::Close | UninstallerHit::Cancel | UninstallerHit::Finish => {
-                            deferred = DeferredAction::Close
+                            action = Action::Close
                         }
                         UninstallerHit::TogglePurgeData => {
                             state.purge_data = !state.purge_data;
                             needs_redraw = true;
                         }
-                        UninstallerHit::ConfirmUninstall => start_uninstall = true,
+                        UninstallerHit::ConfirmUninstall => action = Action::StartUninstall,
                     }
                 }
             }
         }
 
         if needs_redraw {
+            self.apply_dwm_theme();
             self.redraw();
         }
-        if start_install {
-            return self.start_install_worker();
+
+        match action {
+            Action::None => WindowCommand::None,
+            Action::Drag => WindowCommand::Drag,
+            Action::Minimize => WindowCommand::Minimize,
+            Action::Close => WindowCommand::Close,
+            Action::BrowseFolder => {
+                if let WindowMode::Installer { state, .. } = &self.mode {
+                    let title = state.opts.lang.t(
+                        "Chọn thư mục cài đặt MinClean",
+                        "Select MinClean Install Folder",
+                    );
+                    WindowCommand::BrowseFolder { title }
+                } else {
+                    WindowCommand::None
+                }
+            }
+            Action::StartInstall => self.start_install_worker(),
+            Action::CloseRunningAndInstall => {
+                if let WindowMode::Installer { state, .. } = &self.mode {
+                    WindowCommand::CloseRunningAndInstall {
+                        target_exe: state.opts.install_dir.join("MinClean.exe"),
+                    }
+                } else {
+                    WindowCommand::None
+                }
+            }
+            Action::LaunchApp => {
+                if let WindowMode::Installer { state, .. } = &self.mode {
+                    WindowCommand::LaunchAppAndClose {
+                        install_dir: state.opts.install_dir.clone(),
+                    }
+                } else {
+                    WindowCommand::Close
+                }
+            }
+            Action::StartUninstall => self.start_uninstall_action(),
         }
-        if start_uninstall {
-            return self.start_uninstall_action();
-        }
-        deferred
     }
 
-    fn handle_key_down(&mut self, vk: u16) -> DeferredAction {
+    fn handle_key_down(&mut self, vk: u16) -> WindowCommand {
         if vk == VK_ESCAPE {
-            if !self.is_busy() {
-                return DeferredAction::Close;
+            let busy = match &self.mode {
+                WindowMode::Installer { state, .. } => {
+                    matches!(state.screen, InstallerScreen::Installing { .. })
+                }
+                WindowMode::Uninstaller { state, .. } => {
+                    matches!(state.screen, UninstallerScreen::Removing { .. })
+                }
+            };
+            if !busy {
+                return WindowCommand::Close;
             }
         } else if vk == VK_RETURN {
-            let mut start_install = false;
-            let mut deferred = DeferredAction::None;
             match &self.mode {
-                WindowMode::Installer {
-                    state,
-                    auto_launched,
-                    ..
-                } => match state.screen {
+                WindowMode::Installer { state, .. } => match state.screen {
                     InstallerScreen::Ready if state.has_enough_space() => {
-                        start_install = true;
+                        return self.start_install_worker();
                     }
                     InstallerScreen::Done => {
-                        if state.opts.launch_after && !*auto_launched {
-                            deferred =
-                                DeferredAction::LaunchAppAndClose(state.opts.install_dir.clone());
-                        } else {
-                            deferred = DeferredAction::Close;
-                        }
+                        return WindowCommand::LaunchAppAndClose {
+                            install_dir: state.opts.install_dir.clone(),
+                        };
                     }
                     _ => {}
                 },
                 WindowMode::Uninstaller { state, .. } => {
                     if matches!(state.screen, UninstallerScreen::Done) {
-                        deferred = DeferredAction::Close;
+                        return WindowCommand::Close;
                     }
                 }
             }
-            if start_install {
-                return self.start_install_worker();
-            }
-            return deferred;
         }
-        DeferredAction::None
+        WindowCommand::None
     }
 }
 
-fn run_deferred_action(hwnd: HWND, cell: &RefCell<WindowCtx>, action: DeferredAction) {
-    match action {
-        DeferredAction::None => {}
-        DeferredAction::Drag => unsafe {
+/// Executes potentially re-entrant Win32/COM/modal actions AFTER dropping any `RefCell` borrow
+/// on `WindowCtx`, guaranteeing zero mutable aliasing UB when Windows dispatches nested messages.
+fn execute_window_command(hwnd: HWND, cell: &RefCell<WindowCtx>, cmd: WindowCommand) {
+    match cmd {
+        WindowCommand::None => {}
+        WindowCommand::Drag => unsafe {
             ReleaseCapture();
             SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
         },
-        DeferredAction::Minimize => unsafe {
+        WindowCommand::Minimize => unsafe {
             ShowWindow(hwnd, SW_MINIMIZE);
         },
-        DeferredAction::Close => unsafe {
+        WindowCommand::Close => unsafe {
             DestroyWindow(hwnd);
         },
-        DeferredAction::BrowseFolder(title) => {
-            if let Some(chosen) = win32_ops::pick_folder_dialog(hwnd as isize, &title) {
+        WindowCommand::BrowseFolder { title } => {
+            if let Some(chosen) = win32_ops::pick_folder_dialog(hwnd as isize, title) {
                 let final_dir = if chosen
                     .file_name()
                     .map(|n| {
@@ -686,31 +679,44 @@ fn run_deferred_action(hwnd: HWND, cell: &RefCell<WindowCtx>, action: DeferredAc
                 }
             }
         }
-        DeferredAction::RelaunchElevated(args) => match win32_ops::relaunch_elevated(&args) {
+        WindowCommand::ElevateAndClose { args } => match win32_ops::relaunch_elevated(&args) {
             Ok(()) => unsafe {
                 DestroyWindow(hwnd);
             },
             Err(e) => {
                 if let Ok(mut ctx) = cell.try_borrow_mut() {
-                    match &mut ctx.mode {
-                        WindowMode::Installer { state, .. } => {
-                            state.screen = InstallerScreen::Error(e);
-                        }
-                        WindowMode::Uninstaller { state, .. } => {
-                            state.screen = UninstallerScreen::Error(e);
-                        }
-                    }
-                    ctx.redraw();
+                    ctx.set_error_screen(e);
                 }
             }
         },
-        DeferredAction::CloseRunningAndInstall(target_exe) => {
+        WindowCommand::LaunchUninstallWorkerAndClose {
+            install_dir,
+            scope,
+            purge_data,
+            lang,
+        } => match win32_ops::spawn_self_deleting_uninstall_worker(
+            &install_dir,
+            scope,
+            purge_data,
+            false,
+            lang,
+        ) {
+            Ok(()) => unsafe {
+                DestroyWindow(hwnd);
+            },
+            Err(e) => {
+                if let Ok(mut ctx) = cell.try_borrow_mut() {
+                    ctx.set_error_screen(e);
+                }
+            }
+        },
+        WindowCommand::CloseRunningAndInstall { target_exe } => {
             let _ = win32_ops::close_running_minclean(&target_exe);
             if let Ok(mut ctx) = cell.try_borrow_mut() {
                 ctx.spawn_install_thread_unchecked();
             }
         }
-        DeferredAction::LaunchAppAndClose(install_dir) => {
+        WindowCommand::LaunchAppAndClose { install_dir } => {
             let _ = win32_ops::launch_installed_app(&install_dir);
             unsafe {
                 DestroyWindow(hwnd);
@@ -729,20 +735,12 @@ unsafe extern "system" fn wnd_proc(
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    // Shared reference to RefCell is sound across re-entrant Win32 callbacks; mutable borrows
+    // are strictly scoped and dropped before any re-entrant Win32/modal API call.
     let cell = &*ptr;
 
     match msg {
         WM_ERASEBKGND => 1,
-        WM_CLOSE => {
-            if let Ok(ctx) = cell.try_borrow() {
-                if ctx.is_busy() {
-                    // Block Alt+F4 / taskbar close while extracting or uninstalling!
-                    return 0;
-                }
-            }
-            DestroyWindow(hwnd);
-            0
-        }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -773,12 +771,17 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSELEAVE => {
             if let Ok(mut ctx) = cell.try_borrow_mut() {
                 ctx.tracking_leave = false;
-                let changed = match &mut ctx.mode {
-                    WindowMode::Installer { state, .. } => state.hovered.take().is_some(),
-                    WindowMode::Uninstaller { state, .. } => state.hovered.take().is_some(),
-                };
-                if changed {
-                    ctx.redraw();
+                match &mut ctx.mode {
+                    WindowMode::Installer { state, .. } => {
+                        if state.hovered.take().is_some() {
+                            ctx.redraw();
+                        }
+                    }
+                    WindowMode::Uninstaller { state, .. } => {
+                        if state.hovered.take().is_some() {
+                            ctx.redraw();
+                        }
+                    }
                 }
             }
             0
@@ -795,32 +798,36 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as f32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
-            let action = cell
-                .try_borrow_mut()
-                .map(|mut ctx| ctx.handle_click(x, y))
-                .unwrap_or(DeferredAction::None);
-            run_deferred_action(hwnd, cell, action);
+            let cmd = match cell.try_borrow_mut() {
+                Ok(mut ctx) => ctx.handle_click(x, y),
+                Err(_) => WindowCommand::None,
+            };
+            execute_window_command(hwnd, cell, cmd);
             0
         }
         WM_LBUTTONUP => 0,
         WM_KEYDOWN => {
-            let action = cell
-                .try_borrow_mut()
-                .map(|mut ctx| ctx.handle_key_down(wparam as u16))
-                .unwrap_or(DeferredAction::None);
-            run_deferred_action(hwnd, cell, action);
+            let cmd = match cell.try_borrow_mut() {
+                Ok(mut ctx) => ctx.handle_key_down(wparam as u16),
+                Err(_) => WindowCommand::None,
+            };
+            execute_window_command(hwnd, cell, cmd);
             0
         }
         WM_TIMER => {
             if wparam == TIMER_ANIM_ID {
                 if let Ok(mut ctx) = cell.try_borrow_mut() {
+                    if !ctx.needs_animation() {
+                        ctx.sync_anim_timer();
+                        return 0;
+                    }
                     let dt = 0.033;
                     match &mut ctx.mode {
                         WindowMode::Installer { state, .. } => {
-                            state.anim_time = (state.anim_time + dt) % 3600.0;
+                            state.anim_time += dt;
                         }
                         WindowMode::Uninstaller { state, .. } => {
-                            state.anim_time = (state.anim_time + dt) % 3600.0;
+                            state.anim_time += dt;
                         }
                     }
                     ctx.redraw();
@@ -837,14 +844,12 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi >= 96 {
-                let resize_dims = if let Ok(mut ctx) = cell.try_borrow_mut() {
+                let resize_dims = cell.try_borrow_mut().ok().map(|mut ctx| {
                     ctx.scale = new_dpi as f32 / 96.0;
                     let pw = ((ctx.logical_w as f32) * ctx.scale).round() as i32;
                     let ph = ((ctx.logical_h as f32) * ctx.scale).round() as i32;
-                    Some((pw, ph))
-                } else {
-                    None
-                };
+                    (pw, ph)
+                });
                 if let Some((pw, ph)) = resize_dims {
                     let suggested = &*(lparam as *const RECT);
                     SetWindowPos(
@@ -864,23 +869,44 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DESTROY => {
-            KillTimer(hwnd, TIMER_ANIM_ID);
-            if let Ok(ctx) = cell.try_borrow() {
-                if matches!(
-                    ctx.mode,
-                    WindowMode::Uninstaller {
-                        is_worker_mode: true,
-                        ..
-                    }
-                ) {
-                    // Schedule temp uninstaller self-delete right as the Done window closes!
-                    win32_ops::schedule_temp_self_delete();
-                }
+            if let Ok(mut ctx) = cell.try_borrow_mut() {
+                ctx.anim_timer_active = false;
             }
+            KillTimer(hwnd, TIMER_ANIM_ID);
             PostQuitMessage(0);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn apply_setup_dwm_chrome(hwnd: HWND, light_mode: bool) {
+    unsafe {
+        let dark: i32 = i32::from(!light_mode);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let round: i32 = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &round as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border_bgr: u32 = if light_mode {
+            0x00D4_DDD9 // Subtle Warm Porcelain Slate border
+        } else {
+            0x0030_3226 // Subtle Sage Slate border (#263230 in 0x00BBGGRR)
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_bgr as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
@@ -889,7 +915,7 @@ fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let hinstance = GetModuleHandleW(std::ptr::null());
-        let class_name = win32_ops::wide_null("MinCleanStudioAuroraSetupWnd");
+        let class_name = win32_ops::wide_null("MinCleanSetupWnd");
         let title_w = win32_ops::wide_null(title);
 
         let wc = WNDCLASSEXW {
@@ -951,28 +977,11 @@ fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode
             SWP_NOZORDER,
         );
 
-        // Windows 11 DWM rounded corners + dark immersive frame + subtle dark border
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let round: i32 = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &round as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let border_bgr: u32 = 0x0032_241C; // Subtle Studio Aurora midnight-blue border
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            &border_bgr as *const _ as *const _,
-            std::mem::size_of::<u32>() as u32,
-        );
+        let initial_light = match &mode {
+            WindowMode::Installer { state, .. } => state.light_mode,
+            WindowMode::Uninstaller { state, .. } => state.light_mode,
+        };
+        apply_setup_dwm_chrome(hwnd, initial_light);
 
         let assets = RenderAssets::load();
         let canvas = Canvas::new(logical_w, logical_h, scale);
@@ -992,7 +1001,7 @@ fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode
             }
         );
 
-        let ctx_cell = Box::new(RefCell::new(WindowCtx {
+        let ctx = WindowCtx {
             hwnd,
             logical_w,
             logical_h,
@@ -1001,24 +1010,25 @@ fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode
             assets,
             bgra_buf: Vec::new(),
             tracking_leave: false,
-            timer_active: false,
+            anim_timer_active: false,
             mode,
             events: Arc::new(Mutex::new(Vec::new())),
-        }));
+        };
+        let cell_ptr = Box::into_raw(Box::new(RefCell::new(ctx)));
 
-        let cell_ptr: *const RefCell<WindowCtx> = &*ctx_cell;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, cell_ptr as isize);
-        ctx_cell.borrow_mut().redraw();
+        {
+            (*cell_ptr).borrow_mut().redraw();
+        }
         ShowWindow(hwnd, SW_SHOW);
 
-        let initial_action = if auto_start_install {
-            ctx_cell.borrow_mut().start_install_worker()
+        if auto_start_install {
+            let cmd = (*cell_ptr).borrow_mut().start_install_worker();
+            execute_window_command(hwnd, &*cell_ptr, cmd);
         } else if auto_start_uninstall {
-            ctx_cell.borrow_mut().start_uninstall_action()
-        } else {
-            DeferredAction::None
-        };
-        run_deferred_action(hwnd, &ctx_cell, initial_action);
+            let cmd = (*cell_ptr).borrow_mut().start_uninstall_action();
+            execute_window_command(hwnd, &*cell_ptr, cmd);
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -1027,7 +1037,7 @@ fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode
         }
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        drop(ctx_cell);
+        drop(Box::from_raw(cell_ptr));
     }
 }
 
@@ -1048,7 +1058,6 @@ pub fn launch_installer_window(
             trailer,
             self_exe,
             auto_start,
-            auto_launched: false,
         },
     );
 }

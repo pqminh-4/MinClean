@@ -126,7 +126,7 @@ where
     Ok(())
 }
 
-/// Writes a clean, payload-free Studio Aurora Uninstaller (`Uninstall.exe`) by copying
+/// Writes a clean, payload-free MinClean Uninstaller (`Uninstall.exe`) by copying
 /// only the first `trailer.payload_offset` bytes of the running installer binary.
 pub fn write_stripped_uninstaller(
     self_exe: &Path,
@@ -154,7 +154,7 @@ pub fn write_stripped_uninstaller(
     Ok(())
 }
 
-/// Decompresses an embedded LZMA2 asset (such as compressed Studio Aurora fonts).
+/// Decompresses an embedded LZMA2 asset (such as compressed bundled fonts).
 pub fn decompress_embedded_lzma2(compressed: &[u8]) -> Vec<u8> {
     let mut reader = lzma_rust2::Lzma2Reader::new(compressed, SFX_DICT_SIZE, None);
     let mut out = Vec::with_capacity(compressed.len() * 3);
@@ -168,11 +168,18 @@ pub fn decompress_embedded_lzma2(compressed: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    fn build_fake_sfx(stub: &[u8], payload: &[u8], version: &str) -> Vec<u8> {
+    fn build_fake_sfx_with_preset(
+        stub: &[u8],
+        payload: &[u8],
+        version: &str,
+        preset: u32,
+    ) -> Vec<u8> {
         let mut compressed = Vec::new();
         {
+            let mut lzma_opts = lzma_rust2::LzmaOptions::with_preset(preset);
+            lzma_opts.dict_size = lzma_opts.dict_size.min(SFX_DICT_SIZE);
             let opts = lzma_rust2::Lzma2Options {
-                lzma_options: lzma_rust2::LzmaOptions::with_preset(2),
+                lzma_options: lzma_opts,
                 ..Default::default()
             };
             let mut w = lzma_rust2::Lzma2Writer::new(&mut compressed, opts);
@@ -194,6 +201,10 @@ mod tests {
         out.extend_from_slice(&compressed);
         out.extend_from_slice(&trailer);
         out
+    }
+
+    fn build_fake_sfx(stub: &[u8], payload: &[u8], version: &str) -> Vec<u8> {
+        build_fake_sfx_with_preset(stub, payload, version, 2)
     }
 
     #[test]
@@ -244,5 +255,20 @@ mod tests {
         let err = extract_payload_verified(&sfx_path, &trailer, &extracted, |_, _| {}).unwrap_err();
         assert!(err.contains("BLAKE3"));
         assert!(!extracted.exists());
+    }
+
+    #[test]
+    fn sfx_roundtrip_preset_9_with_clamped_dict_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = b"MZ_FAKE_STUB_P9";
+        let payload: Vec<u8> = (0..64 * 1024).map(|i| ((i * 31) % 251) as u8).collect();
+        let sfx_bytes = build_fake_sfx_with_preset(stub, &payload, "0.6.0", 9);
+        let sfx_path = tmp.path().join("preset9-setup.exe");
+        fs::write(&sfx_path, &sfx_bytes).unwrap();
+
+        let trailer = SfxTrailer::parse_from_file(&sfx_path).unwrap().unwrap();
+        let extracted = tmp.path().join("MinClean.exe");
+        extract_payload_verified(&sfx_path, &trailer, &extracted, |_, _| {}).unwrap();
+        assert_eq!(fs::read(&extracted).unwrap(), payload);
     }
 }

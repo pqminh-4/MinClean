@@ -1,182 +1,25 @@
-use super::types::{
-    AnalyzerCacheKey, AnalyzerSort, AnalyzerViewMode, DryRunItem, DryRunReport, Message, NavTab,
-    PendingConfirm, SortDir,
+use super::{
+    DryRunLine, DryRunProceed, DryRunReport, Message, MinCleanApp, NavTab, PendingConfirm,
 };
-use super::MinCleanApp;
 use crate::i18n::{format_bytes, format_duration};
 use crate::viz::sunburst::SunburstEvent;
 use crate::viz::treemap::TreemapEvent;
 use iced::Task;
 use minclean_core::cleaner::{self, DeleteMode};
 use minclean_core::scanner;
-use minclean_core::scanner::arena::FileArena;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 impl MinCleanApp {
-    /// Returns cached `(rank_in_size_order, node_id, effective_bytes)` for the active Analyzer view
-    /// (`Folders` or `LargestFiles`), recomputing only when arena/node/sort/filter/mode changes.
-    pub fn analyzer_visible_rows(
-        &self,
-        arena: &Arc<FileArena>,
-        cur_id: u32,
-    ) -> Vec<(usize, u32, u64)> {
-        let key = AnalyzerCacheKey {
-            arena_ptr: Arc::as_ptr(arena) as usize,
-            arena_gen: arena.generation,
-            node_id: cur_id,
-            use_logical: self.use_logical,
-            sort: Some(self.analyzer_sort),
-            sort_dir: Some(self.analyzer_sort_dir),
-            filter: self.analyzer_filter.trim().to_ascii_lowercase(),
-            view_mode: Some(self.analyzer_view_mode),
-        };
-
-        {
-            let cache = self.analyzer_list_cache.borrow();
-            if cache.key == key {
-                return cache.items.clone();
-            }
-        }
-
-        let items = match self.analyzer_view_mode {
-            AnalyzerViewMode::Folders => {
-                let children = arena.children_of(cur_id);
-                let mut ranked: Vec<(u32, u64)> = children
-                    .iter()
-                    .copied()
-                    .filter_map(|cid| {
-                        let cn = arena.nodes.get(cid as usize)?;
-                        if cn.is_deleted() {
-                            return None;
-                        }
-                        Some((cid, cn.effective_size(self.use_logical)))
-                    })
-                    .collect();
-                if self.use_logical {
-                    ranked.sort_unstable_by_key(|&(_, sz)| std::cmp::Reverse(sz));
-                }
-
-                let mut visible: Vec<(usize, u32, u64)> = ranked
-                    .into_iter()
-                    .enumerate()
-                    .filter(|&(_, (cid, _))| {
-                        key.filter.is_empty()
-                            || arena
-                                .node_name(cid)
-                                .to_ascii_lowercase()
-                                .contains(&key.filter)
-                    })
-                    .map(|(rank, (cid, sz))| (rank, cid, sz))
-                    .collect();
-
-                let asc = self.analyzer_sort_dir == SortDir::Asc;
-                match self.analyzer_sort {
-                    AnalyzerSort::Size => {
-                        if asc {
-                            visible.sort_unstable_by_key(|a| a.2);
-                        }
-                    }
-                    AnalyzerSort::Name => {
-                        visible.sort_unstable_by(|a, b| {
-                            let ord = arena
-                                .node_name(a.1)
-                                .to_ascii_lowercase()
-                                .cmp(&arena.node_name(b.1).to_ascii_lowercase());
-                            if asc {
-                                ord
-                            } else {
-                                ord.reverse()
-                            }
-                        });
-                    }
-                    AnalyzerSort::Files => {
-                        visible.sort_unstable_by(|a, b| {
-                            let na = &arena.nodes[a.1 as usize];
-                            let nb = &arena.nodes[b.1 as usize];
-                            let ca = if na.is_dir() { na.desc_files } else { 1 };
-                            let cb = if nb.is_dir() { nb.desc_files } else { 1 };
-                            let ord = cb.cmp(&ca);
-                            if asc {
-                                ord.reverse()
-                            } else {
-                                ord
-                            }
-                        });
-                    }
-                }
-                visible
-            }
-            AnalyzerViewMode::LargestFiles => {
-                let top = arena.top_largest_files(cur_id, self.use_logical, 500);
-                let mut visible: Vec<(usize, u32, u64)> = top
-                    .into_iter()
-                    .enumerate()
-                    .filter(|&(_, fid)| {
-                        key.filter.is_empty()
-                            || arena
-                                .node_name(fid)
-                                .to_ascii_lowercase()
-                                .contains(&key.filter)
-                            || arena
-                                .full_path(fid)
-                                .to_ascii_lowercase()
-                                .contains(&key.filter)
-                    })
-                    .map(|(rank, fid)| {
-                        let sz = arena
-                            .nodes
-                            .get(fid as usize)
-                            .map(|n| n.effective_size(self.use_logical))
-                            .unwrap_or(0);
-                        (rank, fid, sz)
-                    })
-                    .collect();
-
-                let asc = self.analyzer_sort_dir == SortDir::Asc;
-                match self.analyzer_sort {
-                    AnalyzerSort::Size | AnalyzerSort::Files => {
-                        if asc {
-                            visible.sort_unstable_by_key(|a| a.2);
-                        }
-                    }
-                    AnalyzerSort::Name => {
-                        visible.sort_unstable_by(|a, b| {
-                            let ord = arena
-                                .node_name(a.1)
-                                .to_ascii_lowercase()
-                                .cmp(&arena.node_name(b.1).to_ascii_lowercase());
-                            if asc {
-                                ord
-                            } else {
-                                ord.reverse()
-                            }
-                        });
-                    }
-                }
-                visible
-            }
-        };
-
-        let mut cache = self.analyzer_list_cache.borrow_mut();
-        cache.key = key;
-        cache.items = items.clone();
-        items
-    }
-
-    pub(super) fn handle_analyzer(&mut self, msg: Message) -> Task<Message> {
-        match msg {
+    pub(super) fn handle_analyzer_message(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::StartScan(path) => {
                 self.scan_cancel.store(true, Ordering::SeqCst);
                 self.scan_gen = self.scan_gen.saturating_add(1);
                 let gen = self.scan_gen;
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.scan_cancel = cancel.clone();
-
-                // Allocate fresh per-run progress mutex so cancelled workers cannot overwrite new scan progress
-                let prog_shared = Arc::new(Mutex::new(None));
-                self.scan_progress_shared = prog_shared.clone();
 
                 self.active_tab = NavTab::Analyzer;
                 self.scanning = true;
@@ -188,7 +31,11 @@ impl MinCleanApp {
                 self.analyzer_selected.clear();
                 self.scan_progress = None;
                 self.analyzer_limit = 120;
+                if let Ok(mut g) = self.scan_progress_shared.lock() {
+                    *g = None;
+                }
 
+                let prog_shared = self.scan_progress_shared.clone();
                 Task::perform(
                     async move {
                         let res = tokio::task::spawn_blocking(move || {
@@ -227,10 +74,7 @@ impl MinCleanApp {
             Message::ScanFolderPicked(None) => Task::none(),
             Message::CancelScan => {
                 self.scan_cancel.store(true, Ordering::SeqCst);
-                self.scan_gen = self.scan_gen.saturating_add(1);
-                self.scan_progress_shared = Arc::new(Mutex::new(None));
                 self.scanning = false;
-                self.scan_progress = None;
                 Task::none()
             }
             Message::ScanCompleted(gen, res) => {
@@ -238,7 +82,6 @@ impl MinCleanApp {
                     return Task::none();
                 }
                 self.scanning = false;
-                self.scan_progress = None;
                 match res {
                     Ok(ar) => {
                         let size_shown = ar.nodes[0].effective_size(self.use_logical);
@@ -275,7 +118,8 @@ impl MinCleanApp {
             }
             Message::SetVizMode(mode) => {
                 self.viz_mode = mode;
-                self.persist_settings_task()
+                self.persist_settings();
+                Task::none()
             }
             Message::SetAnalyzerViewMode(mode) => {
                 self.analyzer_view_mode = mode;
@@ -285,18 +129,11 @@ impl MinCleanApp {
             }
             Message::ToggleUseLogical => {
                 self.use_logical = !self.use_logical;
-                self.persist_settings_task()
+                self.persist_settings();
+                Task::none()
             }
             Message::SetAnalyzerSort(sort) => {
-                if self.analyzer_sort == sort {
-                    self.analyzer_sort_dir = self.analyzer_sort_dir.toggle();
-                } else {
-                    self.analyzer_sort = sort;
-                    self.analyzer_sort_dir = match sort {
-                        AnalyzerSort::Name => SortDir::Asc,
-                        AnalyzerSort::Size | AnalyzerSort::Files => SortDir::Desc,
-                    };
-                }
+                self.analyzer_sort = sort;
                 Task::none()
             }
             Message::LoadMoreAnalyzer => {
@@ -310,16 +147,6 @@ impl MinCleanApp {
                     .is_some_and(|ar| (nid as usize) < ar.nodes.len())
                 {
                     self.current_node_id = nid;
-                    self.analyzer_limit = 120;
-                    self.hovered_node_id = None;
-                    self.context_node_id = None;
-                    self.analyzer_selected.clear();
-                }
-                Task::none()
-            }
-            Message::GoHomeNode => {
-                if self.arena.is_some() && self.current_node_id != 0 {
-                    self.current_node_id = 0;
                     self.analyzer_limit = 120;
                     self.hovered_node_id = None;
                     self.context_node_id = None;
@@ -343,6 +170,137 @@ impl MinCleanApp {
             Message::AnalyzerFilterChanged(s) => {
                 self.analyzer_filter = s;
                 self.analyzer_limit = 120;
+                Task::none()
+            }
+            Message::ToggleAnalyzerSelect(nid) => {
+                if !self.analyzer_selected.remove(&nid) {
+                    self.analyzer_selected.insert(nid);
+                }
+                Task::none()
+            }
+            Message::ClearAnalyzerSelection => {
+                self.analyzer_selected.clear();
+                Task::none()
+            }
+            Message::ToggleAnalyzerPermanent => {
+                self.analyzer_permanent = !self.analyzer_permanent;
+                Task::none()
+            }
+            Message::PreviewAnalyzerSelection => {
+                let Some(ref ar) = self.arena else {
+                    return Task::none();
+                };
+                let targets: Vec<(String, String)> = self
+                    .analyzer_selected
+                    .iter()
+                    .filter_map(|&nid| {
+                        let n = ar.nodes.get(nid as usize)?;
+                        if n.is_deleted() {
+                            return None;
+                        }
+                        Some((ar.node_name(nid).to_string(), ar.full_path(nid)))
+                    })
+                    .collect();
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                let permanent = self.analyzer_permanent;
+                self.busy_modal = true;
+                self.busy_label = self
+                    .lang
+                    .t("Đang mô phỏng (Dry-Run)...", "Running Dry-Run Preview...")
+                    .to_string();
+
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut lines = Vec::new();
+                            let mut errors = Vec::new();
+                            let mut total_items = 0u64;
+                            let mut total_bytes = 0u64;
+                            let mut skipped_locked = 0u64;
+
+                            for (name, path) in targets {
+                                match cleaner::delete_path_safe(
+                                    Path::new(&path),
+                                    DeleteMode::DryRun,
+                                ) {
+                                    Ok(out) => {
+                                        total_items = total_items.saturating_add(out.items_removed);
+                                        total_bytes =
+                                            total_bytes.saturating_add(out.bytes_reclaimed);
+                                        skipped_locked =
+                                            skipped_locked.saturating_add(out.skipped_locked);
+                                        lines.push(DryRunLine {
+                                            label: name,
+                                            detail: path,
+                                            items: out.items_removed,
+                                            bytes: out.bytes_reclaimed,
+                                            is_caution: permanent,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        skipped_locked += 1;
+                                        errors.push(e);
+                                    }
+                                }
+                            }
+                            lines.sort_unstable_by_key(|l| std::cmp::Reverse(l.bytes));
+
+                            DryRunReport {
+                                title_vi: "Tóm tắt Dry-Run — Mục đã chọn trong Analyzer"
+                                    .to_string(),
+                                title_en: "Dry-Run Summary — Selected Analyzer Items".to_string(),
+                                total_items,
+                                total_bytes,
+                                skipped_locked,
+                                lines,
+                                errors,
+                                proceed: Some(DryRunProceed::DeleteAnalyzerSelection { permanent }),
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|_| DryRunReport {
+                            title_vi: "Dry-Run".to_string(),
+                            title_en: "Dry-Run".to_string(),
+                            total_items: 0,
+                            total_bytes: 0,
+                            skipped_locked: 0,
+                            lines: Vec::new(),
+                            errors: Vec::new(),
+                            proceed: None,
+                        })
+                    },
+                    Message::AnalyzerPreviewReady,
+                )
+            }
+            Message::AnalyzerPreviewReady(report) => {
+                self.busy_modal = false;
+                self.dry_run_report = Some(report);
+                Task::none()
+            }
+            Message::RequestDeleteSelectedNodes => {
+                let Some(ref ar) = self.arena else {
+                    return Task::none();
+                };
+                let mut nodes = Vec::new();
+                let mut bytes = 0u64;
+                for &nid in &self.analyzer_selected {
+                    if let Some(n) = ar.nodes.get(nid as usize) {
+                        if !n.is_deleted() {
+                            let sz = n.effective_size(self.use_logical);
+                            bytes = bytes.saturating_add(sz);
+                            nodes.push((nid, ar.node_name(nid).to_string(), ar.full_path(nid), sz));
+                        }
+                    }
+                }
+                if !nodes.is_empty() {
+                    self.pending_confirm = Some(PendingConfirm::DeleteAnalyzerNodes {
+                        nodes,
+                        bytes,
+                        permanent: self.analyzer_permanent,
+                    });
+                }
                 Task::none()
             }
             Message::VizHover(id) => {
@@ -386,104 +344,24 @@ impl MinCleanApp {
                 self.context_node_id = None;
                 Task::none()
             }
-            Message::ToggleAnalyzerSelect(nid) => {
-                if !self.analyzer_selected.remove(&nid) {
-                    self.analyzer_selected.insert(nid);
-                }
-                Task::none()
-            }
-            Message::ClearAnalyzerSelection => {
-                self.analyzer_selected.clear();
-                Task::none()
-            }
             Message::RequestDeleteNode(nid, permanent) => {
                 self.context_node_id = None;
                 if let Some(ref ar) = self.arena {
                     if let Some(n) = ar.nodes.get(nid as usize) {
-                        self.pending_confirm = Some(PendingConfirm::DeleteAnalyzerNode {
-                            node_id: nid,
-                            name: ar.node_name(nid).to_string(),
-                            path: ar.full_path(nid),
-                            bytes: n.effective_size(self.use_logical),
+                        let sz = n.effective_size(self.use_logical);
+                        self.pending_confirm = Some(PendingConfirm::DeleteAnalyzerNodes {
+                            nodes: vec![(
+                                nid,
+                                ar.node_name(nid).to_string(),
+                                ar.full_path(nid),
+                                sz,
+                            )],
+                            bytes: sz,
                             permanent,
                         });
                     }
                 }
                 Task::none()
-            }
-            Message::RequestDeleteAnalyzerBatch(permanent) => {
-                if let Some(ref ar) = self.arena {
-                    let mut nodes = Vec::new();
-                    let mut bytes = 0u64;
-                    for &nid in &self.analyzer_selected {
-                        if let Some(n) = ar.nodes.get(nid as usize) {
-                            if !n.is_deleted() {
-                                nodes.push((nid, ar.full_path(nid)));
-                                bytes = bytes.saturating_add(n.effective_size(self.use_logical));
-                            }
-                        }
-                    }
-                    if !nodes.is_empty() {
-                        self.pending_confirm = Some(PendingConfirm::DeleteAnalyzerBatch {
-                            nodes,
-                            bytes,
-                            permanent,
-                        });
-                    }
-                }
-                Task::none()
-            }
-            Message::PreviewAnalyzerNodeDryRun(nid) => {
-                self.context_node_id = None;
-                let Some(ref ar) = self.arena else {
-                    return Task::none();
-                };
-                if (nid as usize) >= ar.nodes.len() {
-                    return Task::none();
-                }
-                let path = ar.full_path(nid);
-                let name = ar.node_name(nid).to_string();
-                self.spawn_paths_dry_run(
-                    self.lang
-                        .t(
-                            "Mô phỏng Dry-Run — Disk Analyzer",
-                            "Dry-Run Preview — Disk Analyzer",
-                        )
-                        .to_string(),
-                    "analyzer".to_string(),
-                    vec![(name, path)],
-                    false,
-                )
-            }
-            Message::PreviewAnalyzerBatchDryRun => {
-                let Some(ref ar) = self.arena else {
-                    return Task::none();
-                };
-                let targets: Vec<(String, String)> = self
-                    .analyzer_selected
-                    .iter()
-                    .filter_map(|&nid| {
-                        let n = ar.nodes.get(nid as usize)?;
-                        if n.is_deleted() {
-                            return None;
-                        }
-                        Some((ar.node_name(nid).to_string(), ar.full_path(nid)))
-                    })
-                    .collect();
-                if targets.is_empty() {
-                    return Task::none();
-                }
-                self.spawn_paths_dry_run(
-                    self.lang
-                        .t(
-                            "Mô phỏng Dry-Run — Chọn hàng loạt",
-                            "Dry-Run Preview — Batch Selection",
-                        )
-                        .to_string(),
-                    "analyzer".to_string(),
-                    targets,
-                    false,
-                )
             }
             Message::JumpQuickClean => {
                 self.active_tab = NavTab::Cleaner;
@@ -494,84 +372,5 @@ impl MinCleanApp {
             }
             _ => Task::none(),
         }
-    }
-
-    pub(super) fn spawn_paths_dry_run(
-        &mut self,
-        title: String,
-        module: String,
-        targets: Vec<(String, String)>,
-        contents_only: bool,
-    ) -> Task<Message> {
-        self.busy_modal = true;
-        self.busy_label = self
-            .lang
-            .t(
-                "Đang chạy mô phỏng Dry-Run an toàn...",
-                "Running safe Dry-Run simulation...",
-            )
-            .to_string();
-
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let mut total_items = 0u64;
-                    let mut total_bytes = 0u64;
-                    let mut skipped_locked = 0u64;
-                    let mut errors = Vec::new();
-                    let mut items = Vec::new();
-
-                    for (label, path) in targets {
-                        let res = if contents_only {
-                            Ok(cleaner::clean_dev_paths(
-                                std::slice::from_ref(&path),
-                                DeleteMode::DryRun,
-                                true,
-                            ))
-                        } else {
-                            cleaner::delete_path_safe(Path::new(&path), DeleteMode::DryRun)
-                        };
-                        match res {
-                            Ok(out) => {
-                                total_items = total_items.saturating_add(out.items_removed);
-                                total_bytes = total_bytes.saturating_add(out.bytes_reclaimed);
-                                skipped_locked = skipped_locked.saturating_add(out.skipped_locked);
-                                errors.extend(out.errors);
-                                items.push(DryRunItem {
-                                    label,
-                                    path,
-                                    bytes: out.bytes_reclaimed,
-                                });
-                            }
-                            Err(e) => {
-                                skipped_locked = skipped_locked.saturating_add(1);
-                                errors.push(e);
-                            }
-                        }
-                    }
-
-                    DryRunReport {
-                        title,
-                        module,
-                        total_items,
-                        total_bytes,
-                        skipped_locked,
-                        errors,
-                        items,
-                    }
-                })
-                .await
-                .unwrap_or_else(|e| DryRunReport {
-                    title: "Dry-Run".to_string(),
-                    module: String::new(),
-                    total_items: 0,
-                    total_bytes: 0,
-                    skipped_locked: 0,
-                    errors: vec![format!("Dry-Run worker failed: {e}")],
-                    items: Vec::new(),
-                })
-            },
-            Message::DryRunPreviewReady,
-        )
     }
 }

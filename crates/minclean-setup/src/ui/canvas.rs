@@ -1,10 +1,10 @@
 use crate::sfx::decompress_embedded_lzma2;
-use crate::ui::theme::{self, AURORA_CYAN, AURORA_EMERALD, BORDER_SOFT};
+use crate::ui::theme::{self, SetupPalette};
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 use tiny_skia::{
-    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap,
-    PixmapPaint, Point, RadialGradient, Rect as SkRect, SpreadMode, Stroke, Transform,
+    FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Point, Rect as SkRect, SpreadMode, Stroke, Transform,
 };
 
 const INTER_REGULAR_LZMA2: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/inter_regular.lzma2"));
@@ -302,45 +302,60 @@ impl Canvas {
         }
     }
 
-    pub fn fill_radial_glow(
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_rect_vertical_gradient(
         &mut self,
-        cx: f32,
-        cy: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
         radius: f32,
-        color: [u8; 4],
-        max_alpha: u8,
+        top_c: [u8; 4],
+        bottom_c: [u8; 4],
     ) {
-        let scx = self.s(cx);
-        let scy = self.s(cy);
-        let sr = self.s(radius).max(1.0);
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(scx, scy),
-            0.0,
-            Point::from_xy(scx, scy),
-            sr,
-            vec![
-                GradientStop::new(
-                    0.0,
-                    Color::from_rgba8(color[0], color[1], color[2], max_alpha),
-                ),
-                GradientStop::new(
-                    0.5,
-                    Color::from_rgba8(color[0], color[1], color[2], max_alpha / 3),
-                ),
-                GradientStop::new(1.0, Color::from_rgba8(color[0], color[1], color[2], 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            if let Some(r) = SkRect::from_xywh(scx - sr, scy - sr, sr * 2.0, sr * 2.0) {
+        let sx = self.s(x);
+        let sy = self.s(y);
+        let sw = self.s(w);
+        let sh = self.s(h);
+        if let Some(path) = build_rounded_rect_path(sx, sy, sw, sh, self.s(radius)) {
+            if let Some(shader) = LinearGradient::new(
+                Point::from_xy(sx, sy),
+                Point::from_xy(sx, sy + sh),
+                vec![
+                    GradientStop::new(0.0, theme::rgba(top_c)),
+                    GradientStop::new(1.0, theme::rgba(bottom_c)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
                 let paint = Paint {
                     shader,
                     anti_alias: true,
                     ..Paint::default()
                 };
-                self.pixmap
-                    .fill_rect(r, &paint, Transform::identity(), None);
+                self.pixmap.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
+        }
+    }
+
+    /// Draws a subtle 1px top specular hairline inset inside a rounded card or button.
+    pub fn draw_top_specular_hairline(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        radius: f32,
+        specular: [u8; 4],
+    ) {
+        let inset = radius.min(w * 0.45).max(2.0);
+        if w > inset * 2.0 + 2.0 {
+            self.fill_rect(x + inset, y + 0.5, w - inset * 2.0, 1.0, specular);
         }
     }
 
@@ -431,18 +446,13 @@ impl Canvas {
         let mut pb = PathBuilder::new();
         pb.move_to(self.s(cx), self.s(cy - h));
         pb.line_to(self.s(cx + w), self.s(cy - h * 0.55));
-        pb.line_to(self.s(cx + w * 0.85), self.s(cy + h * 0.20));
+        pb.line_to(self.s(cx + w * 0.85), self.s(cy + h * 0.25));
+        pb.quad_to(self.s(cx), self.s(cy + h), self.s(cx), self.s(cy + h));
         pb.quad_to(
-            self.s(cx + w * 0.55),
-            self.s(cy + h * 0.78),
-            self.s(cx),
-            self.s(cy + h),
-        );
-        pb.quad_to(
-            self.s(cx - w * 0.55),
-            self.s(cy + h * 0.78),
             self.s(cx - w * 0.85),
-            self.s(cy + h * 0.20),
+            self.s(cy + h * 0.25),
+            self.s(cx - w * 0.85),
+            self.s(cy + h * 0.25),
         );
         pb.line_to(self.s(cx - w), self.s(cy - h * 0.55));
         pb.close();
@@ -538,26 +548,30 @@ impl Canvas {
         self.draw_line(cx + r * 0.2, cy + r * 0.65, cx + r, cy, 1.7, c);
     }
 
-    // === REUSABLE STUDIO AURORA WIDGETS ===
+    // === REUSABLE NATIVE SETUP WIDGETS ===
 
-    pub fn draw_toggle_switch(&mut self, x: f32, y: f32, on: bool, hovered: bool) {
+    pub fn draw_toggle_switch(
+        &mut self,
+        p: &SetupPalette,
+        x: f32,
+        y: f32,
+        on: bool,
+        hovered: bool,
+    ) {
         let w = 36.0;
         let h = 20.0;
         let track_c = if on {
             if hovered {
-                theme::with_alpha(AURORA_EMERALD, 255)
+                theme::with_alpha(p.sage_jade, 255)
             } else {
-                theme::with_alpha(AURORA_EMERALD, 220)
+                theme::with_alpha(p.sage_jade, 224)
             }
         } else if hovered {
-            [45, 55, 78, 255]
+            p.bg_toggle_off_hover
         } else {
-            [33, 41, 61, 255]
+            p.bg_toggle_off
         };
 
-        if on {
-            self.fill_radial_glow(x + w - 10.0, y + h * 0.5, 16.0, AURORA_EMERALD, 48);
-        }
         self.fill_rounded_rect(x, y, w, h, h * 0.5, track_c);
         self.stroke_rounded_rect(
             x,
@@ -567,28 +581,33 @@ impl Canvas {
             h * 0.5,
             1.0,
             if on {
-                theme::with_alpha(AURORA_EMERALD, 255)
+                theme::with_alpha(p.sage_jade, 255)
             } else {
-                BORDER_SOFT
+                p.border_soft
             },
         );
         let knob_cx = if on { x + w - 10.0 } else { x + 10.0 };
-        self.fill_circle(knob_cx, y + h * 0.5, 7.0, [246, 249, 255, 255]);
+        self.fill_circle(knob_cx, y + h * 0.5, 7.0, p.toggle_knob);
     }
 
-    pub fn draw_progress_bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, phase: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_progress_bar(
+        &mut self,
+        p: &SetupPalette,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        frac: f32,
+        _phase: f32,
+    ) {
         let r = h * 0.5;
-        self.fill_rounded_rect(x, y, w, h, r, [20, 27, 45, 255]);
-        self.stroke_rounded_rect(x, y, w, h, r, 1.0, BORDER_SOFT);
+        self.fill_rounded_rect(x, y, w, h, r, p.bg_track);
+        self.stroke_rounded_rect(x, y, w, h, r, 1.0, p.border_soft);
 
         let fill_w = (w * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { h } else { 0.0 });
         if fill_w > 0.5 {
-            self.fill_rounded_rect_gradient(x, y, fill_w, h, r, AURORA_EMERALD, AURORA_CYAN);
-            // Animated subtle sheen traveling along the filled bar
-            let sheen_x = x + ((phase % 1.0) * (fill_w + 48.0)) - 24.0;
-            if sheen_x > x + 4.0 && sheen_x < x + fill_w - 4.0 {
-                self.fill_radial_glow(sheen_x, y + h * 0.5, h * 2.2, [255, 255, 255, 255], 70);
-            }
+            self.fill_rounded_rect_gradient(x, y, fill_w, h, r, p.sage_jade, p.mint_slate);
         }
     }
 

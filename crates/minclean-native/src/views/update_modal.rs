@@ -1,7 +1,7 @@
 use crate::app::{Message, MinCleanApp};
-use crate::i18n::{format_bytes, format_rfc3339_local, Lang};
+use crate::i18n::{format_bytes, Lang};
 use crate::icons;
-use crate::theme::{self, DISPLAY_BOLD, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
+use crate::theme::{self, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use iced::border;
 use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, space, text};
 use iced::{Alignment, Background, Border, Element, Length};
@@ -12,14 +12,14 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     }
     let info = app.update_available.as_ref()?;
     let l = app.lang;
-    let t = app.current_theme();
+    let p = app.palette();
 
     let mode_label = if info.install_kind.is_all_users() {
-        l.t("Cập nhật im lặng (All Users)", "Silent Setup (All Users)")
+        "Silent Setup (All Users)"
     } else if info.install_kind.is_nsis() {
-        l.t("Cập nhật im lặng (Setup)", "Silent Setup Update")
+        "Silent Setup Update"
     } else {
-        l.t("Cập nhật nguyên tử Portable", "Portable Atomic Swap")
+        "Portable Atomic Swap"
     };
 
     let notes = match l {
@@ -34,59 +34,48 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         }
     };
 
-    let mut version_badges = row![
-        container(
-            text(format!("v{}", info.current_version))
-                .size(10.5)
-                .font(MONO_MEDIUM)
-                .color(t.text_secondary)
-        )
-        .padding([2, 8])
-        .style(theme::pill_badge_style(t, t.text_muted)),
-        text("→").size(12).color(t.accent_text),
-        container(
-            text(format!("v{}", info.version))
-                .size(11)
-                .font(MONO_MEDIUM)
-                .color(t.ok_text)
-        )
-        .padding([2, 9])
-        .style(theme::pill_badge_style(t, t.ok)),
-        container(
-            text(mode_label)
-                .size(10)
-                .font(MONO_MEDIUM)
-                .color(t.accent_text)
-        )
-        .padding([2, 8])
-        .style(theme::pill_badge_style(t, t.accent_from)),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-
-    if !info.published_at.trim().is_empty() {
-        version_badges = version_badges.push(
-            text(format_rfc3339_local(&info.published_at))
-                .size(10.0)
-                .font(MONO_MEDIUM)
-                .color(t.text_muted),
-        );
-    }
-
     let header = row![
         icons::brand_orb(34.0),
         column![
             text(l.t("Phiên bản mới đã sẵn sàng", "New Version Available"))
                 .size(16)
-                .font(DISPLAY_BOLD)
-                .color(t.text_primary),
-            version_badges,
+                .font(INTER_BOLD)
+                .color(p.text_primary),
+            row![
+                container(
+                    text(format!("v{}", info.current_version))
+                        .size(10.5)
+                        .font(MONO_MEDIUM)
+                        .color(p.text_secondary)
+                )
+                .padding([2, 8])
+                .style(theme::pill_badge_style(p, p.text_muted)),
+                text("→").size(12).color(p.sage_jade),
+                container(
+                    text(format!("v{}", info.version))
+                        .size(11)
+                        .font(MONO_MEDIUM)
+                        .color(p.mint_slate)
+                )
+                .padding([2, 9])
+                .style(theme::pill_badge_style(p, p.mint_slate)),
+                container(
+                    text(mode_label)
+                        .size(10)
+                        .font(MONO_MEDIUM)
+                        .color(p.sage_jade)
+                )
+                .padding([2, 8])
+                .style(theme::pill_badge_style(p, p.sage_jade)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         ]
         .spacing(5)
         .width(Length::Fill),
-        button(icons::close(14.0, t.text_secondary))
+        button(icons::close(14.0, p.text_secondary))
             .padding(6)
-            .style(theme::icon_action_btn(t, false))
+            .style(theme::win_control_btn(p, false))
             .on_press_maybe((!app.update_downloading).then_some(Message::CloseUpdateModal)),
     ]
     .spacing(12)
@@ -94,25 +83,25 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
 
     let security_strip = container(
         row![
-            icons::shield(14.0, t.ok_text),
+            icons::shield(14.0, p.mint_slate),
             text(l.t(
                 "Đã xác thực chữ ký số Ed25519 · Kiểm tra băm BLAKE3 trước khi cài",
                 "Ed25519 Signature Verified · BLAKE3 Checksum Verified Before Apply"
             ))
             .size(11.5)
-            .color(t.ok_text)
+            .color(p.mint_slate)
             .width(Length::Fill),
             text(format_bytes(info.artifact.size_bytes))
                 .size(11.5)
                 .font(MONO_MEDIUM)
-                .color(t.text_secondary),
+                .color(p.text_secondary),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([9, 13])
-    .style(theme::card_accent_style(t, t.ok));
+    .style(theme::card_accent(p, p.mint_slate));
 
     let notes_box = container(
         column![
@@ -120,47 +109,47 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 text(l.t("Ghi chú phát hành (Changelog)", "Release Notes"))
                     .size(12)
                     .font(INTER_SEMIBOLD)
-                    .color(t.text_secondary),
+                    .color(p.text_secondary),
                 space::horizontal(),
                 button(
                     row![
-                        icons::external(12.0, t.accent_text),
+                        icons::external(12.0, p.sage_jade),
                         text("GitHub")
                             .size(11)
                             .font(INTER_MEDIUM)
-                            .color(t.accent_text),
+                            .color(p.sage_jade),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center)
                 )
                 .padding([3, 8])
-                .style(theme::ghost_pill_btn(t))
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::OpenReleaseUrl(info.release_url.clone())),
             ]
             .align_y(Alignment::Center),
             scrollable(
                 text(notes.to_string())
                     .size(12.5)
-                    .color(t.text_primary)
+                    .color(p.text_primary)
                     .width(Length::Fill)
             )
             .height(Length::Fixed(160.0))
-            .style(theme::scrollable_style(t)),
+            .style(theme::scrollable_style(p)),
         ]
         .spacing(8),
     )
     .width(Length::Fill)
     .padding(14)
-    .style(theme::card_style(t));
+    .style(theme::card_style(p));
 
     let mut body = column![header, security_strip, notes_box].spacing(14);
 
     if let Some(ref err_msg) = app.update_error {
         body = body.push(
-            container(text(err_msg.clone()).size(11.5).color(t.danger_text))
+            container(text(err_msg.clone()).size(11.5).color(p.muted_coral))
                 .width(Length::Fill)
                 .padding([10, 14])
-                .style(theme::card_accent_style(t, t.danger)),
+                .style(theme::card_accent(p, p.muted_coral)),
         );
     }
 
@@ -187,14 +176,13 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             )
         };
 
-        let bar_fill = t.accent_from;
         let bar = container(
             row![
                 container(space::horizontal())
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(bar_fill)),
+                        background: Some(Background::Color(p.sage_jade)),
                         border: Border {
                             radius: border::Radius::from(999.0),
                             ..Default::default()
@@ -207,7 +195,14 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         )
         .width(Length::Fill)
         .height(Length::Fixed(6.0))
-        .style(theme::progress_track_style(t));
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.bg_track)),
+            border: Border {
+                radius: border::Radius::from(999.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
 
         body = body.push(
             column![
@@ -215,11 +210,11 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     text(status_line)
                         .size(12)
                         .font(MONO_MEDIUM)
-                        .color(t.accent_text)
+                        .color(p.sage_jade)
                         .width(Length::Fill),
                     button(text(l.t("Hủy tải", "Cancel")).size(11.5).font(INTER_MEDIUM))
                         .padding([5, 12])
-                        .style(theme::accent_soft_btn(t, t.danger, t.danger_text))
+                        .style(theme::accent_soft_btn(p, p.muted_coral))
                         .on_press_maybe((!prog.verifying).then_some(Message::CancelUpdateDownload)),
                 ]
                 .align_y(Alignment::Center),
@@ -235,7 +230,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     "MinClean will automatically preserve Administrator (MFT Turbo) elevation on restart."
                 ))
                 .size(11)
-                .color(t.warn_text),
+                .color(p.warm_amber),
             );
         }
 
@@ -246,16 +241,16 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     .font(INTER_MEDIUM)
             )
             .padding([8, 13])
-            .style(theme::ghost_pill_btn(t))
+            .style(theme::ghost_pill_btn(p))
             .on_press(Message::SkipAvailableVersion),
             space::horizontal(),
             button(text(l.t("Để sau", "Later")).size(12).font(INTER_MEDIUM))
                 .padding([8, 15])
-                .style(theme::ghost_pill_btn(t))
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::CloseUpdateModal),
             button(
                 row![
-                    icons::download(14.0, t.text_on_accent),
+                    icons::download(14.0, p.text_on_cta),
                     text(l.t("Tải & Cập nhật", "Download & Update"))
                         .size(12.5)
                         .font(INTER_BOLD),
@@ -264,7 +259,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 .align_y(Alignment::Center)
             )
             .padding([8, 20])
-            .style(theme::cta_btn(t))
+            .style(theme::primary_cta_btn(p))
             .on_press(Message::StartUpdateDownload),
         ]
         .spacing(8)
@@ -277,7 +272,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         container(body)
             .max_width(560.0)
             .padding(22)
-            .style(theme::modal_card_style(t)),
+            .style(theme::modal_card_style(p)),
     );
 
     Some(opaque(
@@ -287,7 +282,7 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
-                .style(theme::modal_backdrop_style(t)),
+                .style(theme::modal_backdrop_style(p)),
         )
         .on_press(Message::CloseUpdateModal),
     ))
