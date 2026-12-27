@@ -335,7 +335,9 @@ fn reg_write_string(
     };
     unsafe { RegCloseKey(hkey) };
     if set_res != ERROR_SUCCESS {
-        return Err(format!("RegSetValueExW failed for {subkey} (code {set_res})"));
+        return Err(format!(
+            "RegSetValueExW failed for {subkey} (code {set_res})"
+        ));
     }
     Ok(())
 }
@@ -385,14 +387,16 @@ fn reg_write_dword(
     };
     unsafe { RegCloseKey(hkey) };
     if set_res != ERROR_SUCCESS {
-        return Err(format!("RegSetValueExW failed for {subkey} (code {set_res})"));
+        return Err(format!(
+            "RegSetValueExW failed for {subkey} (code {set_res})"
+        ));
     }
     Ok(())
 }
 
 #[cfg(windows)]
 fn reg_delete_tree(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) {
-    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegDeleteKeyW};
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW};
     let sub_w = wide_null(subkey);
     unsafe {
         let _ = RegDeleteTreeW(root, sub_w.as_ptr());
@@ -445,7 +449,11 @@ pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<
             if parent.join("MinClean.exe").exists() {
                 let scope = if let Some(pf) = std::env::var_os("ProgramFiles") {
                     let pf_low = PathBuf::from(pf).to_string_lossy().to_ascii_lowercase();
-                    if parent.to_string_lossy().to_ascii_lowercase().starts_with(&pf_low) {
+                    if parent
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .starts_with(&pf_low)
+                    {
                         InstallScope::AllUsers
                     } else {
                         InstallScope::CurrentUser
@@ -669,7 +677,8 @@ pub fn create_shortcut(
 
     #[repr(C)]
     struct IShellLinkWVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
         add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         get_path: *const c_void,
@@ -694,7 +703,8 @@ pub fn create_shortcut(
 
     #[repr(C)]
     struct IPersistFileVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
         add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         get_class_id: *const c_void,
@@ -755,7 +765,9 @@ pub fn create_shortcut(
                 Ok(())
             }
         } else {
-            Err(format!("QueryInterface(IPersistFile) failed: 0x{hr_qi:08X}"))
+            Err(format!(
+                "QueryInterface(IPersistFile) failed: 0x{hr_qi:08X}"
+            ))
         };
 
         (vtbl.release)(sl_ptr);
@@ -1200,12 +1212,7 @@ where
 
         let est_kb = ((trailer.uncompressed_size + trailer.payload_offset) / 1024) as u32;
         let uninst_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean";
-        let _ = reg_write_string(
-            root,
-            uninst_key,
-            Some("DisplayName"),
-            "MinClean",
-        );
+        let _ = reg_write_string(root, uninst_key, Some("DisplayName"), "MinClean");
         let _ = reg_write_string(root, uninst_key, Some("Publisher"), "MinClean");
         let _ = reg_write_string(root, uninst_key, Some("DisplayVersion"), &trailer.version);
         let _ = reg_write_string(root, uninst_key, Some("InstallLocation"), &dir_str);
@@ -1410,7 +1417,11 @@ fn schedule_temp_self_delete() {
     if let Ok(cur) = std::env::current_exe() {
         let cur_w = wide_path(&cur);
         unsafe {
-            let _ = MoveFileExW(cur_w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+            let _ = MoveFileExW(
+                cur_w.as_ptr(),
+                std::ptr::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            );
         }
         let path_str = cur.to_string_lossy().replace('"', "");
         let cmd_str = format!("ping -n 2 127.0.0.1 >nul & del /f /q \"{path_str}\"");
@@ -1423,6 +1434,24 @@ fn schedule_temp_self_delete() {
 
 #[cfg(not(windows))]
 fn schedule_temp_self_delete() {}
+
+/// Detects whether Windows Apps are configured to Light Theme (`AppsUseLightTheme == 1`).
+#[cfg(windows)]
+pub fn detect_windows_light_theme() -> bool {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+    reg_read_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn detect_windows_light_theme() -> bool {
+    false
+}
 
 pub fn format_size_short(bytes: u64) -> String {
     const KB: f64 = 1024.0;

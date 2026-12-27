@@ -1,0 +1,32 @@
+name: CI (Format, Clippy & Tests)
+
+on:
+  push:
+    branches:
+      - main
+      - "redesign/**"
+  pull_request:
+
+jobs:
+  check-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run strict Clippy across all targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace unit tests
+        run: cargo test --workspace -- --nocapture

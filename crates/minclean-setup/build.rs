@@ -53,10 +53,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../minclean-native/assets/icons/icon.ico");
         res.set("ProductName", "MinClean Setup");
-        res.set(
-            "FileDescription",
-            "MinClean Native Installer & Uninstaller",
-        );
+        res.set("FileDescription", "MinClean Native Installer & Uninstaller");
         res.set("LegalCopyright", "MinClean Contributors");
         // Explicit asInvoker + PerMonitorV2 + Win10/11 compatibility manifest:
         // prevents Windows Installer Detection from forcing UAC on Per-User installs!

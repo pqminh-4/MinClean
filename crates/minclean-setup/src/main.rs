@@ -40,7 +40,10 @@ fn main() {
             let opts = InstallOptions {
                 scope,
                 install_dir: install_dir.clone(),
-                desktop_shortcut: existing.as_ref().map(|e| e.desktop_shortcut).unwrap_or(true),
+                desktop_shortcut: existing
+                    .as_ref()
+                    .map(|e| e.desktop_shortcut)
+                    .unwrap_or(true),
                 start_menu_shortcut: existing
                     .as_ref()
                     .map(|e| e.start_menu_shortcut)
@@ -105,6 +108,7 @@ fn main() {
                 opts,
                 free_space_bytes: None,
                 needs_uac: false,
+                light_mode: win32_ops::detect_windows_light_theme(),
                 screen: InstallerScreen::Ready,
                 hovered: None,
                 anim_time: 0.0,
@@ -153,6 +157,7 @@ fn main() {
                     version: None,
                     purge_data,
                     needs_uac: false,
+                    light_mode: win32_ops::detect_windows_light_theme(),
                     lang,
                     screen: UninstallerScreen::Removing { progress: 0.1 },
                     hovered: None,
@@ -185,6 +190,7 @@ fn main() {
                 version,
                 purge_data,
                 needs_uac,
+                light_mode: win32_ops::detect_windows_light_theme(),
                 lang: lang_override.unwrap_or(default_lang),
                 screen: UninstallerScreen::Confirm,
                 hovered: None,

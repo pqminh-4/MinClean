@@ -1,8 +1,5 @@
 use crate::i18n::{format_bytes, format_count, Lang};
-use crate::theme::{
-    aurora_ring_color, with_alpha, INTER_BOLD, INTER_MEDIUM, MONO_MEDIUM, MUTED_CORAL, SAGE_JADE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARM_AMBER,
-};
+use crate::theme::{with_alpha, Palette, INTER_BOLD, INTER_MEDIUM, MONO_MEDIUM};
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Path, Stroke, Text};
 use iced::{Alignment, Color, Point, Rectangle, Renderer, Theme};
@@ -25,12 +22,12 @@ pub enum SunburstEvent {
 }
 
 /// Shared color assignment between Sunburst wedges and the right-side Folder Breakdown list
-/// so rank N ALWAYS has the exact same jewel tone in both views!
-pub fn branch_color_for_rank(rank: usize, is_dev: bool) -> Color {
+/// so rank N ALWAYS has the exact same tone in both views (and adapts cleanly to Dark/Light).
+pub fn branch_color_for_rank(p: Palette, rank: usize, is_dev: bool) -> Color {
     if is_dev {
-        WARM_AMBER
+        p.warm_amber
     } else {
-        aurora_ring_color(rank)
+        p.ring_color(rank)
     }
 }
 
@@ -46,6 +43,7 @@ struct SunburstKey {
     arena_gen: u64,
     root_id: u32,
     use_logical: bool,
+    is_dark: bool,
     width: u32,
     height: u32,
 }
@@ -69,6 +67,7 @@ pub struct StudioSunburst {
     pub use_logical: bool,
     pub hovered_id: Option<u32>,
     pub lang: Lang,
+    pub palette: Palette,
     pub drive_total_bytes: Option<u64>,
     pub drive_free_bytes: Option<u64>,
     pub can_zoom_out: bool,
@@ -90,6 +89,7 @@ impl StudioSunburst {
             arena_gen: self.arena.generation,
             root_id: self.root_id,
             use_logical: self.use_logical,
+            is_dark: self.palette.is_dark,
             width: bounds.width.round() as u32,
             height: bounds.height.round() as u32,
         };
@@ -105,8 +105,11 @@ impl StudioSunburst {
         let mut depth1_rank = 0usize;
         for a in &raw_arcs {
             if a.depth == 1 {
-                let col =
-                    branch_color_for_rank(depth1_rank, (a.flags & RECT_FLAG_DEV_ARTIFACT) != 0);
+                let col = branch_color_for_rank(
+                    self.palette,
+                    depth1_rank,
+                    (a.flags & RECT_FLAG_DEV_ARTIFACT) != 0,
+                );
                 depth1_rank += 1;
                 branch_colors.insert(a.node_id, col);
             }
@@ -124,7 +127,7 @@ impl StudioSunburst {
                         .get(a.node_id as usize)
                         .map(|n| n.parent)
                         .unwrap_or(u32::MAX);
-                    let mut found = SAGE_JADE;
+                    let mut found = self.palette.sage_jade;
                     let mut guard = 0;
                     while cur != u32::MAX
                         && cur != self.root_id
@@ -171,9 +174,7 @@ impl StudioSunburst {
         }
         let data = state.layout.borrow();
         for ca in &data.arcs {
-            if ca.arc.depth as i32 == depth
-                && ang >= ca.arc.start_angle
-                && ang <= ca.arc.end_angle
+            if ca.arc.depth as i32 == depth && ang >= ca.arc.start_angle && ang <= ca.arc.end_angle
             {
                 return Some(HitResult::Arc(ca.arc));
             }
@@ -278,7 +279,10 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                     }
                     HitResult::Arc(a) => {
                         if (a.flags & RECT_FLAG_DIR) != 0 {
-                            Some(Action::publish(SunburstEvent::ClickFolder(a.node_id)).and_capture())
+                            Some(
+                                Action::publish(SunburstEvent::ClickFolder(a.node_id))
+                                    .and_capture(),
+                            )
                         } else {
                             Some(Action::publish(SunburstEvent::ClickFile(a.node_id)).and_capture())
                         }
@@ -325,28 +329,34 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         self.ensure_layout(state, bounds);
+        let p = self.palette;
         let (center, max_r, inner_hub, ring_w) = Self::geometry_params(bounds);
         let dial_inner = max_r * 0.93;
         let dial_outer = max_r * 0.99;
 
+        let ink_base = if p.is_dark {
+            Color::WHITE
+        } else {
+            Color::from_rgb8(0x16, 0x26, 0x20)
+        };
+
         // === LAYER 1: GPU-CACHED PRECISION 120-TICK DIAL + DAISYDISK-INSPIRED RINGS ===
         let base_geom = state.base_cache.draw(renderer, bounds.size(), |frame| {
-            // Subtle neutral studio dial backdrop (zero neon aurora blobs!)
             frame.fill(
                 &Path::circle(center, dial_outer),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.018),
+                with_alpha(ink_base, if p.is_dark { 0.018 } else { 0.028 }),
             );
 
             frame.stroke(
                 &Path::circle(center, dial_outer),
                 Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.095))
+                    .with_color(with_alpha(ink_base, if p.is_dark { 0.095 } else { 0.14 }))
                     .with_width(1.0),
             );
             frame.stroke(
                 &Path::circle(center, dial_inner),
                 Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+                    .with_color(with_alpha(ink_base, if p.is_dark { 0.06 } else { 0.09 }))
                     .with_width(1.0),
             );
 
@@ -354,18 +364,30 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             for i in 0..ticks {
                 let ang = (i as f32 / ticks as f32) * TAU - FRAC_PI_2;
                 let major = i % 10 == 0;
-                let r0 = if major { dial_inner - 3.0 } else { dial_inner + 1.0 };
+                let r0 = if major {
+                    dial_inner - 3.0
+                } else {
+                    dial_inner + 1.0
+                };
                 let r1 = dial_outer;
                 let p0 = Point::new(center.x + ang.cos() * r0, center.y + ang.sin() * r0);
                 let p1 = Point::new(center.x + ang.cos() * r1, center.y + ang.sin() * r1);
                 frame.stroke(
                     &Path::line(p0, p1),
                     Stroke::default()
-                        .with_color(Color::from_rgba(
-                            1.0,
-                            1.0,
-                            1.0,
-                            if major { 0.22 } else { 0.08 },
+                        .with_color(with_alpha(
+                            ink_base,
+                            if major {
+                                if p.is_dark {
+                                    0.22
+                                } else {
+                                    0.28
+                                }
+                            } else if p.is_dark {
+                                0.08
+                            } else {
+                                0.11
+                            },
                         ))
                         .with_width(if major { 1.2 } else { 0.8 }),
                 );
@@ -375,7 +397,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                 frame.stroke(
                     &Path::circle(center, inner_hub + d as f32 * ring_w),
                     Stroke::default()
-                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.045))
+                        .with_color(with_alpha(ink_base, if p.is_dark { 0.045 } else { 0.075 }))
                         .with_width(1.0),
                 );
             }
@@ -393,18 +415,27 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
 
                 let r0 = inner_hub + (a.depth - 1) as f32 * ring_w + 2.5;
                 let r1 = inner_hub + a.depth as f32 * ring_w - 2.5;
-                let base_alpha = match a.depth {
-                    1 => 0.44,
-                    2 => 0.34,
-                    3 => 0.26,
-                    _ => 0.19,
+                let base_alpha = if p.is_dark {
+                    match a.depth {
+                        1 => 0.44,
+                        2 => 0.34,
+                        3 => 0.26,
+                        _ => 0.19,
+                    }
+                } else {
+                    match a.depth {
+                        1 => 0.56,
+                        2 => 0.42,
+                        3 => 0.31,
+                        _ => 0.22,
+                    }
                 };
                 let wedge = build_ring_wedge_path(center, r0, r1, s_a, e_a);
                 frame.fill(&wedge, with_alpha(ca.color, base_alpha));
                 frame.stroke(
                     &wedge,
                     Stroke::default()
-                        .with_color(with_alpha(ca.color, 0.65 - (a.depth - 1) as f32 * 0.1))
+                        .with_color(with_alpha(ca.color, 0.72 - (a.depth - 1) as f32 * 0.1))
                         .with_width(1.1),
                 );
 
@@ -413,14 +444,14 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                     frame.stroke(
                         &accent_arc,
                         Stroke::default()
-                            .with_color(with_alpha(ca.color, 0.55))
+                            .with_color(with_alpha(ca.color, 0.65))
                             .with_width(2.0),
                     );
                 }
             }
         });
 
-        // === LAYER 2: LIGHTWEIGHT DYNAMIC HOVER GLOW + CENTER TELEMETRY HUB ===
+        // === LAYER 2: LIGHTWEIGHT DYNAMIC HOVER HIGHLIGHT + CENTER TELEMETRY HUB ===
         let mut overlay = Frame::new(renderer, bounds.size());
 
         if let Some(hid) = self.hovered_id {
@@ -438,10 +469,13 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
                     overlay.stroke(
                         &wedge,
                         Stroke::default()
-                            .with_color(with_alpha(ca.color, 0.40))
-                            .with_width(6.0),
+                            .with_color(with_alpha(ca.color, 0.36))
+                            .with_width(5.0),
                     );
-                    overlay.fill(&wedge, with_alpha(ca.color, 0.65));
+                    overlay.fill(
+                        &wedge,
+                        with_alpha(ca.color, if p.is_dark { 0.65 } else { 0.76 }),
+                    );
                     overlay.stroke(
                         &wedge,
                         Stroke::default().with_color(ca.color).with_width(2.0),
@@ -459,23 +493,21 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             }
         }
 
-        // Tactile Pine-Slate Center Hub
+        // Tactile Center Hub (Dark Pine-Slate or Warm Porcelain)
         let hub_r = inner_hub - 5.0;
-        overlay.fill(
-            &Path::circle(center, hub_r),
-            Color::from_rgba(0.075, 0.096, 0.092, 0.98),
-        );
+        overlay.fill(&Path::circle(center, hub_r), p.hub_bg);
         overlay.stroke(
             &Path::circle(center, hub_r),
-            Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.13))
-                .with_width(1.2),
+            Stroke::default().with_color(p.border_soft).with_width(1.2),
         );
 
         let display_id = self
             .hovered_id
             .filter(|&id| (id as usize) < self.arena.nodes.len())
-            .unwrap_or(self.root_id.min((self.arena.nodes.len().saturating_sub(1)) as u32));
+            .unwrap_or(
+                self.root_id
+                    .min((self.arena.nodes.len().saturating_sub(1)) as u32),
+            );
         let Some(node) = self.arena.nodes.get(display_id as usize) else {
             return vec![base_geom, overlay.into_geometry()];
         };
@@ -486,7 +518,6 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         let bytes = node.effective_size(self.use_logical);
         let root_total = root_node.effective_size(self.use_logical).max(1);
 
-        // Real proportional progress arc inside center hub!
         let ring_ratio: f32 = if self.hovered_id.is_some() {
             (bytes as f64 / root_total as f64).clamp(0.02, 1.0) as f32
         } else if let (Some(free), Some(total)) = (self.drive_free_bytes, self.drive_total_bytes) {
@@ -506,9 +537,9 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             && self.hovered_id.is_none()
             && self.root_id == 0;
         let ring_color = if is_drive_critical {
-            MUTED_CORAL
+            p.muted_coral
         } else {
-            SAGE_JADE
+            p.sage_jade
         };
         let progress_arc = build_arc_stroke_path(
             center,
@@ -519,7 +550,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         overlay.stroke(
             &progress_arc,
             Stroke::default()
-                .with_color(with_alpha(ring_color, 0.78))
+                .with_color(with_alpha(ring_color, 0.84))
                 .with_width(2.5),
         );
 
@@ -565,9 +596,9 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         };
 
         let name_color = if (node.flags & FLAG_DEV_ARTIFACT) != 0 {
-            WARM_AMBER
+            p.warm_amber
         } else {
-            TEXT_SECONDARY
+            p.text_secondary
         };
 
         overlay.fill_text(Text {
@@ -584,7 +615,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         overlay.fill_text(Text {
             content: format_bytes(bytes),
             position: Point::new(center.x, center.y + 1.0),
-            color: TEXT_PRIMARY,
+            color: p.text_primary,
             size: iced::Pixels((hub_r * 0.29).clamp(18.0, 30.0)),
             font: INTER_BOLD,
             align_x: iced::widget::text::Alignment::Center,
@@ -595,7 +626,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
         overlay.fill_text(Text {
             content: subtitle,
             position: Point::new(center.x, center.y + 26.0),
-            color: TEXT_MUTED,
+            color: p.text_muted,
             size: iced::Pixels(11.0),
             font: MONO_MEDIUM,
             align_x: iced::widget::text::Alignment::Center,
@@ -607,7 +638,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             overlay.fill_text(Text {
                 content: self.lang.t("↑ Lên cấp cha", "↑ Parent folder").to_string(),
                 position: Point::new(center.x, center.y + 44.0),
-                color: with_alpha(SAGE_JADE, 0.86),
+                color: with_alpha(p.sage_jade, 0.90),
                 size: iced::Pixels(10.5),
                 font: INTER_MEDIUM,
                 align_x: iced::widget::text::Alignment::Center,

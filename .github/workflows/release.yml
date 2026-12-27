@@ -23,6 +23,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -42,6 +44,9 @@ jobs:
 
           "tag=$rawTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run strict Clippy across all targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run full Rust workspace tests
         run: cargo test --workspace -- --nocapture

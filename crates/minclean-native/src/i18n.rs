@@ -108,7 +108,11 @@ pub fn format_unix_local(unix_secs: i64) -> String {
 
 pub fn format_rfc3339_local(iso: &str) -> String {
     DateTime::parse_from_rfc3339(iso)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.chars().take(19).collect::<String>().replace('T', " "))
 }
 

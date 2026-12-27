@@ -1,21 +1,22 @@
-use crate::app::{AnalyzerSort, Message, MinCleanApp, VizMode};
+use crate::app::{
+    AnalyzerSort, AnalyzerViewMode, Message, MinCleanApp, VizMode, ANALYZER_SEARCH_ID,
+};
 use crate::i18n::{format_bytes, format_count, format_duration};
 use crate::icons;
-use crate::theme::{
-    self, category_color, with_alpha, TEXT_ON_CTA, MUTED_CORAL, WARM_AMBER, SAGE_JADE, MINT_SLATE, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{self, with_alpha, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use crate::viz::sunburst::branch_color_for_rank;
 use crate::viz::{StudioSunburst, StudioTreemap};
 use iced::border;
 use iced::widget::{
-    button, canvas, column, container, mouse_area, row, scrollable, space, text, text_input, Column,
+    button, canvas, column, container, mouse_area, row, scrollable, space, text, text_input,
+    Column, Id,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length};
-use minclean_core::scanner::arena::{ScanMode, FLAG_DEV_ARTIFACT};
+use iced::{Alignment, Background, Border, Element, Length};
+use minclean_core::scanner::arena::{ScanMode, FLAG_COMPRESSED, FLAG_DEV_ARTIFACT, FLAG_SPARSE};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
+    let p = app.palette();
 
     let main_area: Element<'_, Message> = if let Some(ref arena) = app.arena {
         let cur_id = app
@@ -24,7 +25,6 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         let breadcrumbs = arena.breadcrumbs(cur_id);
         let can_zoom_out = breadcrumbs.len() > 1;
 
-        // Only attach full drive total/free capacity when scanning an actual drive root (not a subfolder!)
         let matched_drive = if arena.is_drive_root() {
             app.drives
                 .iter()
@@ -42,6 +42,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     use_logical: app.use_logical,
                     hovered_id: app.hovered_node_id,
                     lang: l,
+                    palette: p,
                     drive_total_bytes: matched_drive.map(|d| d.total_bytes),
                     drive_free_bytes: matched_drive.map(|d| d.free_bytes),
                     can_zoom_out,
@@ -56,6 +57,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     root_id: cur_id,
                     use_logical: app.use_logical,
                     hovered_id: app.hovered_node_id,
+                    palette: p,
                 })
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -63,26 +65,33 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .map(Message::TreemapEvent),
         };
 
-        // === RIGHT PANEL: AIRY TELEMETRY FOLDER BREAKDOWN ===
+        // === RIGHT PANEL: AIRY TELEMETRY FOLDER / LARGEST FILES BREAKDOWN ===
         let parent_node = &arena.nodes[cur_id as usize];
         let parent_total = parent_node.effective_size(app.use_logical).max(1);
 
-        // Scrollable breadcrumb strip + Refresh button
         let mut crumb_row = row![].spacing(4).align_y(Alignment::Center);
         for (idx, bc) in breadcrumbs.iter().enumerate() {
             if idx > 0 {
-                crumb_row = crumb_row.push(text("›").size(13).color(TEXT_MUTED));
+                crumb_row = crumb_row.push(text("›").size(13).color(p.text_muted));
             }
             let is_last = idx + 1 == breadcrumbs.len();
             crumb_row = crumb_row.push(
                 button(
                     text(bc.name.clone())
                         .size(12)
-                        .font(if is_last { INTER_SEMIBOLD } else { INTER_MEDIUM })
-                        .color(if is_last { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+                        .font(if is_last {
+                            INTER_SEMIBOLD
+                        } else {
+                            INTER_MEDIUM
+                        })
+                        .color(if is_last {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        }),
                 )
                 .padding([4, 8])
-                .style(theme::row_hover_btn(is_last))
+                .style(theme::row_hover_btn(p, is_last))
                 .on_press(Message::NavigateNode(bc.id)),
             );
         }
@@ -93,45 +102,92 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     scrollable::Scrollbar::new().width(3).scroller_width(3),
                 ))
                 .width(Length::Fill)
-                .style(theme::aurora_scrollable_style),
+                .style(theme::scrollable_style(p)),
+            button(
+                text(l.t("Thư mục", "Folders"))
+                    .size(11)
+                    .font(INTER_SEMIBOLD),
+            )
+            .padding([5, 9])
+            .style(theme::drive_pill_btn(
+                p,
+                app.analyzer_view_mode == AnalyzerViewMode::Folders,
+            ))
+            .on_press(Message::SetAnalyzerViewMode(AnalyzerViewMode::Folders)),
+            button(
+                text(l.t("Tệp lớn nhất", "Largest Files"))
+                    .size(11)
+                    .font(INTER_SEMIBOLD),
+            )
+            .padding([5, 9])
+            .style(theme::drive_pill_btn(
+                p,
+                app.analyzer_view_mode == AnalyzerViewMode::LargestFiles,
+            ))
+            .on_press(Message::SetAnalyzerViewMode(AnalyzerViewMode::LargestFiles)),
             button(
                 row![
-                    icons::refresh(12.5, SAGE_JADE),
+                    icons::refresh(12.5, p.sage_jade),
                     text(l.t("Quét lại", "Rescan")).size(11).font(INTER_MEDIUM),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
             .padding([5, 10])
-            .style(theme::ghost_pill_btn)
+            .style(theme::ghost_pill_btn(p))
             .on_press_maybe((!app.scanning).then_some(Message::RescanCurrent)),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center);
 
-        // Filter input + Sort pills + Allocated/Logical switch
-        let controls_row = row![
-            text_input(
-                l.t("Lọc nhanh tệp / thư mục...", "Filter files or folders..."),
-                &app.analyzer_filter,
-            )
-            .on_input(Message::AnalyzerFilterChanged)
-            .padding([7, 12])
-            .size(12)
-            .style(theme::aurora_input_style)
-            .width(Length::Fill),
-            button(text(l.t("Dung lượng", "Size")).size(11).font(INTER_MEDIUM))
-                .padding([7, 9])
-                .style(theme::drive_pill_btn(app.analyzer_sort == AnalyzerSort::Size))
-                .on_press(Message::SetAnalyzerSort(AnalyzerSort::Size)),
-            button(text(l.t("Tên", "Name")).size(11).font(INTER_MEDIUM))
-                .padding([7, 9])
-                .style(theme::drive_pill_btn(app.analyzer_sort == AnalyzerSort::Name))
-                .on_press(Message::SetAnalyzerSort(AnalyzerSort::Name)),
-            button(text(l.t("Số tệp", "Files")).size(11).font(INTER_MEDIUM))
-                .padding([7, 9])
-                .style(theme::drive_pill_btn(app.analyzer_sort == AnalyzerSort::Files))
-                .on_press(Message::SetAnalyzerSort(AnalyzerSort::Files)),
+        let mut controls_row = row![text_input(
+            l.t(
+                "Lọc nhanh tệp / thư mục... (Ctrl+F)",
+                "Filter files or folders... (Ctrl+F)"
+            ),
+            &app.analyzer_filter,
+        )
+        .id(Id::new(ANALYZER_SEARCH_ID))
+        .on_input(Message::AnalyzerFilterChanged)
+        .padding([7, 12])
+        .size(12)
+        .style(theme::input_style(p))
+        .width(Length::Fill),]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if app.analyzer_view_mode == AnalyzerViewMode::Folders {
+            controls_row = controls_row
+                .push(
+                    button(text(l.t("Dung lượng", "Size")).size(11).font(INTER_MEDIUM))
+                        .padding([7, 9])
+                        .style(theme::drive_pill_btn(
+                            p,
+                            app.analyzer_sort == AnalyzerSort::Size,
+                        ))
+                        .on_press(Message::SetAnalyzerSort(AnalyzerSort::Size)),
+                )
+                .push(
+                    button(text(l.t("Tên", "Name")).size(11).font(INTER_MEDIUM))
+                        .padding([7, 9])
+                        .style(theme::drive_pill_btn(
+                            p,
+                            app.analyzer_sort == AnalyzerSort::Name,
+                        ))
+                        .on_press(Message::SetAnalyzerSort(AnalyzerSort::Name)),
+                )
+                .push(
+                    button(text(l.t("Số tệp", "Files")).size(11).font(INTER_MEDIUM))
+                        .padding([7, 9])
+                        .style(theme::drive_pill_btn(
+                            p,
+                            app.analyzer_sort == AnalyzerSort::Files,
+                        ))
+                        .on_press(Message::SetAnalyzerSort(AnalyzerSort::Files)),
+                );
+        }
+
+        controls_row = controls_row.push(
             button(
                 text(if app.use_logical {
                     l.t("Gốc", "Logical")
@@ -142,60 +198,89 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .font(MONO_MEDIUM),
             )
             .padding([7, 10])
-            .style(theme::ghost_pill_btn)
+            .style(theme::ghost_pill_btn(p))
             .on_press(Message::ToggleUseLogical),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        // Preserve original size-descending rank so dot colors ALWAYS match Sunburst wedges!
-        let children = arena.children_of(cur_id);
-        let mut ranked: Vec<(u32, u64)> = children
-            .iter()
-            .copied()
-            .filter_map(|cid| {
-                let cn = arena.nodes.get(cid as usize)?;
-                if cn.is_deleted() {
-                    return None;
-                }
-                Some((cid, cn.effective_size(app.use_logical)))
-            })
-            .collect();
-        if app.use_logical {
-            ranked.sort_unstable_by_key(|&(_, sz)| std::cmp::Reverse(sz));
-        }
+        );
 
         let filter_lower = app.analyzer_filter.trim().to_ascii_lowercase();
-        let mut visible: Vec<(usize, u32, u64)> = ranked
-            .into_iter()
-            .enumerate()
-            .filter(|&(_, (cid, _))| {
-                filter_lower.is_empty()
-                    || arena
-                        .node_name(cid)
-                        .to_ascii_lowercase()
-                        .contains(&filter_lower)
-            })
-            .map(|(rank, (cid, sz))| (rank, cid, sz))
-            .collect();
+        let visible: Vec<(usize, u32, u64)> = match app.analyzer_view_mode {
+            AnalyzerViewMode::Folders => {
+                let children = arena.children_of(cur_id);
+                let mut ranked: Vec<(u32, u64)> = children
+                    .iter()
+                    .copied()
+                    .filter_map(|cid| {
+                        let cn = arena.nodes.get(cid as usize)?;
+                        if cn.is_deleted() {
+                            return None;
+                        }
+                        Some((cid, cn.effective_size(app.use_logical)))
+                    })
+                    .collect();
+                if app.use_logical {
+                    ranked.sort_unstable_by_key(|&(_, sz)| std::cmp::Reverse(sz));
+                }
 
-        match app.analyzer_sort {
-            AnalyzerSort::Size => {}
-            AnalyzerSort::Name => {
-                visible.sort_unstable_by(|a, b| {
-                    arena
-                        .node_name(a.1)
-                        .to_ascii_lowercase()
-                        .cmp(&arena.node_name(b.1).to_ascii_lowercase())
-                });
+                let mut items: Vec<(usize, u32, u64)> = ranked
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(_, (cid, _))| {
+                        filter_lower.is_empty()
+                            || arena
+                                .node_name(cid)
+                                .to_ascii_lowercase()
+                                .contains(&filter_lower)
+                    })
+                    .map(|(rank, (cid, sz))| (rank, cid, sz))
+                    .collect();
+
+                match app.analyzer_sort {
+                    AnalyzerSort::Size => {}
+                    AnalyzerSort::Name => {
+                        items.sort_unstable_by(|a, b| {
+                            arena
+                                .node_name(a.1)
+                                .to_ascii_lowercase()
+                                .cmp(&arena.node_name(b.1).to_ascii_lowercase())
+                        });
+                    }
+                    AnalyzerSort::Files => {
+                        items.sort_unstable_by_key(|a| {
+                            let n = &arena.nodes[a.1 as usize];
+                            std::cmp::Reverse(if n.is_dir() { n.desc_files } else { 1 })
+                        });
+                    }
+                }
+                items
             }
-            AnalyzerSort::Files => {
-                visible.sort_unstable_by_key(|a| {
-                    let n = &arena.nodes[a.1 as usize];
-                    std::cmp::Reverse(if n.is_dir() { n.desc_files } else { 1 })
-                });
+            AnalyzerViewMode::LargestFiles => {
+                let top_ids = arena.top_largest_files(cur_id, app.use_logical, 500);
+                top_ids
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(rank, fid)| {
+                        let n = arena.nodes.get(fid as usize)?;
+                        if n.is_deleted() {
+                            return None;
+                        }
+                        if !filter_lower.is_empty() {
+                            let name_match = arena
+                                .node_name(fid)
+                                .to_ascii_lowercase()
+                                .contains(&filter_lower);
+                            let path_match = arena
+                                .full_path(fid)
+                                .to_ascii_lowercase()
+                                .contains(&filter_lower);
+                            if !name_match && !path_match {
+                                return None;
+                            }
+                        }
+                        Some((rank, fid, n.effective_size(app.use_logical)))
+                    })
+                    .collect()
             }
-        }
+        };
 
         let total_items = visible.len();
         let shown_count = total_items.min(app.analyzer_limit);
@@ -204,19 +289,62 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         for (rank, cid, sz) in visible.into_iter().take(app.analyzer_limit) {
             let cn = &arena.nodes[cid as usize];
             let raw_name = arena.node_name(cid);
-            let display_name = if raw_name.chars().count() > 42 {
-                format!("{}…", raw_name.chars().take(41).collect::<String>())
+            let display_name = if raw_name.chars().count() > 38 {
+                format!("{}…", raw_name.chars().take(37).collect::<String>())
             } else {
                 raw_name.to_string()
             };
             let is_dev = (cn.flags & FLAG_DEV_ARTIFACT) != 0;
-            let dot_color = branch_color_for_rank(rank, is_dev);
+            let is_compressed = (cn.flags & FLAG_COMPRESSED) != 0;
+            let is_sparse = (cn.flags & FLAG_SPARSE) != 0;
+            let hl_count = cn.hardlink_count;
+            let dot_color = if app.analyzer_view_mode == AnalyzerViewMode::LargestFiles {
+                p.category_color(cn.category)
+            } else {
+                branch_color_for_rank(p, rank, is_dev)
+            };
             let frac = (sz as f32 / parent_total as f32).clamp(0.0, 1.0);
             let is_hovered = app.hovered_node_id == Some(cid);
+            let is_selected = app.analyzer_selected.contains(&cid);
 
-            let dot = container(space::horizontal().width(Length::Fixed(9.0)))
-                .width(Length::Fixed(9.0))
-                .height(Length::Fixed(9.0))
+            let check_box = button(
+                container(if is_selected {
+                    Element::from(icons::check(10.5, p.text_on_cta))
+                } else {
+                    space::horizontal().into()
+                })
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0))
+                .center_x(Length::Fixed(16.0))
+                .center_y(Length::Fixed(16.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if is_selected {
+                        p.sage_jade
+                    } else {
+                        p.bg_pill_idle
+                    })),
+                    border: Border {
+                        color: if is_selected {
+                            p.sage_jade
+                        } else {
+                            p.border_soft
+                        },
+                        width: 1.0,
+                        radius: border::Radius::from(4.5),
+                    },
+                    ..Default::default()
+                }),
+            )
+            .padding([6, 4])
+            .style(|_, _| button::Style {
+                background: None,
+                ..Default::default()
+            })
+            .on_press(Message::ToggleAnalyzerSelect(cid));
+
+            let dot = container(space::horizontal().width(Length::Fixed(8.5)))
+                .width(Length::Fixed(8.5))
+                .height(Length::Fixed(8.5))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(dot_color)),
                     border: Border {
@@ -248,8 +376,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             )
             .width(Length::Fill)
             .height(Length::Fixed(3.5))
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.065))),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.bg_track)),
                 border: Border {
                     radius: border::Radius::from(999.0),
                     ..Default::default()
@@ -260,68 +388,126 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             let mut title_line = row![
                 dot,
                 text(display_name)
-                    .size(13.5)
+                    .size(13.0)
                     .font(INTER_MEDIUM)
-                    .color(if is_hovered {
-                        TEXT_PRIMARY
-                    } else {
-                        Color::from_rgb(0.90, 0.92, 0.96)
-                    }),
+                    .color(p.text_primary),
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Alignment::Center);
 
             if is_dev {
                 title_line = title_line.push(
+                    container(text("DEV").size(9.0).font(MONO_MEDIUM).color(p.warm_amber))
+                        .padding([1, 5])
+                        .style(theme::pill_badge_style(p, p.warm_amber)),
+                );
+            }
+            if is_compressed {
+                title_line = title_line.push(
                     container(
-                        text("DEV")
-                            .size(9.5)
+                        text("CompactOS")
+                            .size(9.0)
                             .font(MONO_MEDIUM)
-                            .color(WARM_AMBER),
+                            .color(p.mint_slate),
                     )
-                    .padding([1, 6])
-                    .style(theme::pill_badge_style(WARM_AMBER)),
+                    .padding([1, 5])
+                    .style(theme::pill_badge_style(p, p.mint_slate)),
+                );
+            }
+            if is_sparse {
+                title_line = title_line.push(
+                    container(
+                        text("Sparse")
+                            .size(9.0)
+                            .font(MONO_MEDIUM)
+                            .color(p.steel_blue),
+                    )
+                    .padding([1, 5])
+                    .style(theme::pill_badge_style(p, p.steel_blue)),
+                );
+            }
+            if hl_count > 1 {
+                title_line = title_line.push(
+                    container(
+                        text(format!("Hardlink ×{hl_count}"))
+                            .size(9.0)
+                            .font(MONO_MEDIUM)
+                            .color(p.soft_violet),
+                    )
+                    .padding([1, 5])
+                    .style(theme::pill_badge_style(p, p.soft_violet)),
                 );
             }
 
-            let row_body = column![
-                row![
-                    title_line,
-                    space::horizontal(),
-                    text(format_bytes(sz))
-                        .size(13)
-                        .font(MONO_MEDIUM)
-                        .color(if is_hovered { SAGE_JADE } else { TEXT_PRIMARY }),
-                ]
-                .align_y(Alignment::Center),
-                row![
-                    space::horizontal().width(Length::Fixed(19.0)),
-                    micro_bar,
-                ]
-                .align_y(Alignment::Center),
+            let mut row_body = column![row![
+                title_line,
+                space::horizontal(),
+                text(format_bytes(sz))
+                    .size(12.5)
+                    .font(MONO_MEDIUM)
+                    .color(if is_hovered {
+                        p.sage_jade
+                    } else {
+                        p.text_primary
+                    }),
             ]
-            .spacing(7);
+            .align_y(Alignment::Center),]
+            .spacing(5);
+
+            if app.analyzer_view_mode == AnalyzerViewMode::LargestFiles {
+                let full_p = arena.full_path(cid);
+                let short_p = if full_p.chars().count() > 64 {
+                    format!(
+                        "…{}",
+                        full_p
+                            .chars()
+                            .skip(full_p.chars().count().saturating_sub(63))
+                            .collect::<String>()
+                    )
+                } else {
+                    full_p
+                };
+                row_body = row_body.push(
+                    row![
+                        space::horizontal().width(Length::Fixed(16.0)),
+                        text(short_p)
+                            .size(10.0)
+                            .font(MONO_MEDIUM)
+                            .color(p.text_muted),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+
+            row_body = row_body.push(
+                row![space::horizontal().width(Length::Fixed(16.0)), micro_bar,]
+                    .align_y(Alignment::Center),
+            );
 
             let clickable = button(row_body)
                 .width(Length::Fill)
-                .padding([10, 12])
-                .style(theme::row_hover_btn(is_hovered))
+                .padding([8, 10])
+                .style(theme::row_hover_btn(p, is_hovered || is_selected))
                 .on_press(if cn.is_dir() {
                     Message::NavigateNode(cid)
                 } else {
                     Message::OpenNodeContext(cid)
                 });
 
-            let interactive = mouse_area(clickable)
-                .on_enter(Message::VizHover(Some(cid)))
-                .on_exit(Message::VizHover(None))
-                .on_right_press(Message::OpenNodeContext(cid));
+            let interactive = mouse_area(
+                row![check_box, clickable]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+            )
+            .on_enter(Message::VizHover(Some(cid)))
+            .on_exit(Message::VizHover(None))
+            .on_right_press(Message::OpenNodeContext(cid));
 
             let divider = container(space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0))
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.045))),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
                     ..Default::default()
                 });
 
@@ -344,7 +530,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .font(INTER_MEDIUM),
                     )
                     .padding([7, 16])
-                    .style(theme::ghost_pill_btn)
+                    .style(theme::ghost_pill_btn(p))
                     .on_press(Message::LoadMoreAnalyzer),
                 )
                 .width(Length::Fill)
@@ -353,7 +539,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             );
         }
 
-        // Compact Category Breakdown Strip (computed in FileArena::category_bytes!)
+        // Category Breakdown Strip
         let cat_labels: [(usize, &str, &str); 8] = [
             (3, "Video", "Video"),
             (6, "Ứng dụng", "Apps"),
@@ -373,7 +559,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
         let mut cat_pills = row![].spacing(8).align_y(Alignment::Center);
         for (idx, vi, en, bytes) in cat_ranked.into_iter().take(5) {
-            let col = category_color(idx as u8);
+            let col = p.category_color(idx as u8);
             let dot = container(space::horizontal())
                 .width(Length::Fixed(6.5))
                 .height(Length::Fixed(6.5))
@@ -388,11 +574,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             cat_pills = cat_pills.push(
                 row![
                     dot,
-                    text(l.t(vi, en)).size(10.5).color(TEXT_SECONDARY),
+                    text(l.t(vi, en)).size(10.5).color(p.text_secondary),
                     text(format_bytes(bytes))
                         .size(10.5)
                         .font(MONO_MEDIUM)
-                        .color(TEXT_PRIMARY),
+                        .color(p.text_primary),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -404,7 +590,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(2).scroller_width(2),
                 ))
-                .style(theme::aurora_scrollable_style),
+                .style(theme::scrollable_style(p)),
             row![
                 text(format!(
                     "{}/{} {} · {} {}",
@@ -416,7 +602,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 ))
                 .size(11.5)
                 .font(MONO_MEDIUM)
-                .color(TEXT_MUTED),
+                .color(p.text_muted),
                 space::horizontal(),
                 text(format!(
                     "{} · {}",
@@ -429,23 +615,89 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 ))
                 .size(11.5)
                 .font(MONO_MEDIUM)
-                .color(MINT_SLATE),
+                .color(p.mint_slate),
             ],
         ]
         .spacing(6)
         .padding([4, 4]);
 
-        let right_panel = column![
+        let mut right_panel = column![
             top_bar,
             controls_row,
             scrollable(list_col)
                 .height(Length::Fill)
-                .style(theme::aurora_scrollable_style),
-            footer_summary,
+                .style(theme::scrollable_style(p)),
         ]
         .spacing(10)
         .width(Length::FillPortion(9))
         .height(Length::Fill);
+
+        // Batch selection action bar (Multi-Select + Dry-Run + Batch Delete)
+        if !app.analyzer_selected.is_empty() {
+            let sel_bytes: u64 = app
+                .analyzer_selected
+                .iter()
+                .filter_map(|&nid| arena.nodes.get(nid as usize))
+                .filter(|n| !n.is_deleted())
+                .map(|n| n.effective_size(app.use_logical))
+                .sum();
+            let batch_bar = container(
+                row![
+                    text(format!(
+                        "{} {} · {}",
+                        app.analyzer_selected.len(),
+                        l.t("đã chọn", "selected"),
+                        format_bytes(sel_bytes)
+                    ))
+                    .size(11.5)
+                    .font(MONO_MEDIUM)
+                    .color(p.text_primary)
+                    .width(Length::Fill),
+                    button(
+                        text(if app.analyzer_permanent {
+                            l.t("Vĩnh viễn", "Permanent")
+                        } else {
+                            "Recycle Bin"
+                        })
+                        .size(10.5)
+                        .font(INTER_MEDIUM)
+                        .color(if app.analyzer_permanent {
+                            p.muted_coral
+                        } else {
+                            p.mint_slate
+                        }),
+                    )
+                    .padding([5, 8])
+                    .style(theme::ghost_pill_btn(p))
+                    .on_press(Message::ToggleAnalyzerPermanent),
+                    button(text(l.t("Dry-Run", "Dry-Run")).size(11).font(INTER_MEDIUM),)
+                        .padding([5, 10])
+                        .style(theme::ghost_pill_btn(p))
+                        .on_press(Message::PreviewAnalyzerSelection),
+                    button(
+                        text(l.t("Xóa đã chọn", "Delete Selected"))
+                            .size(11)
+                            .font(INTER_SEMIBOLD),
+                    )
+                    .padding([5, 11])
+                    .style(theme::danger_cta_btn(p))
+                    .on_press(Message::RequestDeleteSelectedNodes),
+                    button(icons::close(12.0, p.text_secondary))
+                        .padding(5)
+                        .style(theme::win_control_btn(p, false))
+                        .on_press(Message::ClearAnalyzerSelection),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(theme::card_accent(p, p.sage_jade));
+
+            right_panel = right_panel.push(batch_bar);
+        }
+
+        right_panel = right_panel.push(footer_summary);
 
         row![
             container(viz_mapped)
@@ -458,21 +710,20 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .height(Length::Fill)
         .into()
     } else if app.scanning {
-        // Scanning Telemetry Hero with accurate mode label & live progress bar
-        let (mode_label, pct, status_txt) = if let Some(ref p) = app.scan_progress {
-            let mode = if p.scan_mode == ScanMode::NtfsMft {
+        let (mode_label, pct, status_txt) = if let Some(ref prog) = app.scan_progress {
+            let mode = if prog.scan_mode == ScanMode::NtfsMft {
                 "NTFS $MFT"
             } else {
                 "Win32 Parallel"
             };
             let txt = format!(
                 "{mode} · {} {} · {} · {}",
-                format_count(p.files_scanned),
+                format_count(prog.files_scanned),
                 l.t("tệp đã đọc", "files indexed"),
-                format_bytes(p.bytes_scanned),
-                format_duration(p.elapsed_ms)
+                format_bytes(prog.bytes_scanned),
+                format_duration(prog.elapsed_ms)
             );
-            (mode, p.percent.clamp(2.0, 100.0), txt)
+            (mode, prog.percent.clamp(2.0, 100.0), txt)
         } else {
             let likely_mft = app.elevation.is_elevated
                 && app
@@ -491,7 +742,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     "Initializing parallel Win32 scanner...",
                 )
             };
-            (if likely_mft { "NTFS $MFT" } else { "Win32 Parallel" }, 4.0, init_txt.to_string())
+            (
+                if likely_mft {
+                    "NTFS $MFT"
+                } else {
+                    "Win32 Parallel"
+                },
+                4.0,
+                init_txt.to_string(),
+            )
         };
 
         let fill_p = (pct.round() as u16).clamp(2, 100);
@@ -501,8 +760,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 container(space::horizontal())
                     .width(Length::FillPortion(fill_p))
                     .height(Length::Fixed(6.0))
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(SAGE_JADE)),
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.sage_jade)),
                         border: Border {
                             radius: border::Radius::from(999.0),
                             ..Default::default()
@@ -515,8 +774,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         )
         .width(Length::Fixed(380.0))
         .height(Length::Fixed(6.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.bg_track)),
             border: Border {
                 radius: border::Radius::from(999.0),
                 ..Default::default()
@@ -534,19 +793,27 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 ))
                 .size(20)
                 .font(INTER_BOLD)
-                .color(TEXT_PRIMARY),
-                container(text(format!("{mode_label} · {pct:.0}%")).size(11).font(MONO_MEDIUM).color(MINT_SLATE))
-                    .padding([3, 10])
-                    .style(theme::pill_badge_style(MINT_SLATE)),
+                .color(p.text_primary),
+                container(
+                    text(format!("{mode_label} · {pct:.0}%"))
+                        .size(11)
+                        .font(MONO_MEDIUM)
+                        .color(p.mint_slate)
+                )
+                .padding([3, 10])
+                .style(theme::pill_badge_style(p, p.mint_slate)),
                 progress_bar,
-                text(status_txt).size(13).font(MONO_MEDIUM).color(SAGE_JADE),
+                text(status_txt)
+                    .size(13)
+                    .font(MONO_MEDIUM)
+                    .color(p.sage_jade),
                 button(
                     text(l.t("Dừng quét (Esc)", "Cancel Scan (Esc)"))
                         .size(12.5)
                         .font(INTER_MEDIUM),
                 )
                 .padding([8, 18])
-                .style(theme::accent_soft_btn(MUTED_CORAL))
+                .style(theme::accent_soft_btn(p, p.muted_coral))
                 .on_press(Message::CancelScan),
             ]
             .spacing(13)
@@ -558,13 +825,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .center_y(Length::Fill)
         .into()
     } else {
-        // Welcome Hero State — ALL drives arranged cleanly in rows of up to 4 cards
         let mut drive_grid = Column::new().spacing(12);
         if app.drives_loading && app.drives.is_empty() {
             drive_grid = drive_grid.push(
-                text(l.t("Đang nhận diện các phân vùng ổ đĩa...", "Detecting storage volumes..."))
-                    .size(12.5)
-                    .color(TEXT_MUTED),
+                text(l.t(
+                    "Đang nhận diện các phân vùng ổ đĩa...",
+                    "Detecting storage volumes...",
+                ))
+                .size(12.5)
+                .color(p.text_muted),
             );
         } else {
             for chunk in app.drives.chunks(4) {
@@ -574,22 +843,26 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     let fill_p = (pct as u16).max(2);
                     let empty_p = 100u16.saturating_sub(fill_p).max(1);
                     let bar_col = if pct > 88.0 {
-                        MUTED_CORAL
+                        p.muted_coral
                     } else {
-                        SAGE_JADE
+                        p.sage_jade
                     };
                     let card = button(
                         column![
                             row![
-                                icons::drive(18.0, SAGE_JADE),
+                                icons::drive(18.0, p.sage_jade),
                                 text(format!(
                                     "{}  {}",
                                     d.letter,
-                                    if d.label.is_empty() { "Local Disk" } else { &d.label }
+                                    if d.label.is_empty() {
+                                        "Local Disk"
+                                    } else {
+                                        &d.label
+                                    }
                                 ))
                                 .size(14)
                                 .font(INTER_SEMIBOLD)
-                                .color(TEXT_PRIMARY),
+                                .color(p.text_primary),
                                 space::horizontal(),
                                 text(format!("{pct:.0}%"))
                                     .size(12)
@@ -610,7 +883,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             ))
                             .size(11)
                             .font(MONO_MEDIUM)
-                            .color(TEXT_MUTED),
+                            .color(p.text_muted),
                             container(row![
                                 container(space::horizontal())
                                     .width(Length::FillPortion(fill_p))
@@ -627,10 +900,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             ])
                             .width(Length::Fill)
                             .height(Length::Fixed(4.0))
-                            .style(|_| container::Style {
-                                background: Some(Background::Color(Color::from_rgba(
-                                    1.0, 1.0, 1.0, 0.08
-                                ))),
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(p.bg_track)),
                                 border: Border {
                                     radius: border::Radius::from(999.0),
                                     ..Default::default()
@@ -645,7 +916,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                 ))
                                 .size(11.5)
                                 .font(MONO_MEDIUM)
-                                .color(TEXT_SECONDARY),
+                                .color(p.text_secondary),
                                 space::horizontal(),
                                 text(format!(
                                     "{} {}",
@@ -654,26 +925,26 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                 ))
                                 .size(11.5)
                                 .font(MONO_MEDIUM)
-                                .color(MINT_SLATE),
+                                .color(p.mint_slate),
                             ],
                         ]
                         .spacing(10),
                     )
                     .width(Length::FillPortion(1))
                     .padding(16)
-                    .style(|_, status| {
+                    .style(move |_, status| {
                         let h = matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(Background::Color(if h {
-                                theme::BG_CARD_HOVER
+                                p.bg_card_hover
                             } else {
-                                theme::BG_CARD
+                                p.bg_card
                             })),
                             border: Border {
                                 color: if h {
-                                    with_alpha(SAGE_JADE, 0.50)
+                                    with_alpha(p.sage_jade, 0.50)
                                 } else {
-                                    theme::BORDER_SUBTLE
+                                    p.border_subtle
                                 },
                                 width: 1.0,
                                 radius: border::Radius::from(14.0),
@@ -692,13 +963,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         container(
             column![
                 icons::brand_orb(72.0),
-                text(l.t(
-                    "Phân tích Ổ đĩa 1 Giây",
-                    "1-Second Disk Intelligence"
-                ))
-                .size(22)
-                .font(INTER_BOLD)
-                .color(TEXT_PRIMARY),
+                text(l.t("Phân tích Ổ đĩa 1 Giây", "1-Second Disk Intelligence"))
+                    .size(22)
+                    .font(INTER_BOLD)
+                    .color(p.text_primary),
                 text(if app.elevation.is_elevated {
                     l.t(
                         "Chế độ MFT Turbo (Admin) đã sẵn sàng — nhấn vào phân vùng bất kỳ để quét trực tiếp NTFS $MFT.",
@@ -711,11 +979,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     )
                 })
                 .size(13)
-                .color(TEXT_SECONDARY),
+                .color(p.text_secondary),
                 container(drive_grid).max_width(1020.0).padding([12, 0]),
                 button(
                     row![
-                        icons::folder(15.0, SAGE_JADE),
+                        icons::folder(15.0, p.sage_jade),
                         text(l.t("Hoặc chọn thư mục bất kỳ...", "Or scan a custom folder..."))
                             .size(12.5)
                             .font(INTER_MEDIUM),
@@ -724,7 +992,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .align_y(Alignment::Center)
                 )
                 .padding([9, 18])
-                .style(theme::ghost_pill_btn)
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::PickScanFolder),
             ]
             .spacing(14)
@@ -756,9 +1024,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     icons::sunburst(
                         15.0,
                         if app.viz_mode == VizMode::Sunburst {
-                            SAGE_JADE
+                            p.sage_jade
                         } else {
-                            TEXT_SECONDARY
+                            p.text_secondary
                         }
                     ),
                     text("Sunburst").size(12.5).font(INTER_MEDIUM),
@@ -767,16 +1035,16 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center)
             )
             .padding([8, 16])
-            .style(theme::drive_pill_btn(app.viz_mode == VizMode::Sunburst))
+            .style(theme::drive_pill_btn(p, app.viz_mode == VizMode::Sunburst))
             .on_press(Message::SetVizMode(VizMode::Sunburst)),
             button(
                 row![
                     icons::treemap(
                         15.0,
                         if app.viz_mode == VizMode::Treemap {
-                            SAGE_JADE
+                            p.sage_jade
                         } else {
-                            TEXT_SECONDARY
+                            p.text_secondary
                         }
                     ),
                     text("Treemap").size(12.5).font(INTER_MEDIUM),
@@ -785,32 +1053,32 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .align_y(Alignment::Center)
             )
             .padding([8, 16])
-            .style(theme::drive_pill_btn(app.viz_mode == VizMode::Treemap))
+            .style(theme::drive_pill_btn(p, app.viz_mode == VizMode::Treemap))
             .on_press(Message::SetVizMode(VizMode::Treemap)),
             container(space::horizontal())
                 .width(Length::Fixed(1.0))
                 .height(Length::Fixed(22.0))
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12))),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.border_soft)),
                     ..Default::default()
                 }),
             button(
                 row![
-                    icons::sparkles(15.0, TEXT_ON_CTA),
+                    icons::sparkles(15.0, p.text_on_cta),
                     text(quick_clean_label).size(12.5).font(INTER_BOLD),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center)
             )
             .padding([9, 20])
-            .style(theme::aurora_cta_btn)
+            .style(theme::primary_cta_btn(p))
             .on_press(Message::JumpQuickClean),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
     )
     .padding([7, 10])
-    .style(theme::floating_dock_style);
+    .style(theme::floating_dock_style(p));
 
     column![
         main_area,

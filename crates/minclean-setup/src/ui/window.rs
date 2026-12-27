@@ -137,6 +137,17 @@ impl WindowCtx {
         }
     }
 
+    fn is_light_mode(&self) -> bool {
+        match &self.mode {
+            WindowMode::Installer { state, .. } => state.light_mode,
+            WindowMode::Uninstaller { state, .. } => state.light_mode,
+        }
+    }
+
+    fn apply_dwm_theme(&self) {
+        apply_setup_dwm_chrome(self.hwnd, self.is_light_mode());
+    }
+
     fn redraw(&mut self) {
         self.sync_anim_timer();
         self.canvas
@@ -376,10 +387,7 @@ impl WindowCtx {
         }
         for ev in drained {
             match (&mut self.mode, ev) {
-                (
-                    WindowMode::Installer { state, .. },
-                    WorkerEvent::InstallProgress(upd),
-                ) => {
+                (WindowMode::Installer { state, .. }, WorkerEvent::InstallProgress(upd)) => {
                     state.screen = InstallerScreen::Installing {
                         stage: upd.stage,
                         progress: upd.fraction,
@@ -391,10 +399,7 @@ impl WindowCtx {
                 (WindowMode::Installer { state, .. }, WorkerEvent::InstallFailed(e)) => {
                     state.screen = InstallerScreen::Error(e);
                 }
-                (
-                    WindowMode::Uninstaller { state, .. },
-                    WorkerEvent::UninstallProgress(p),
-                ) => {
+                (WindowMode::Uninstaller { state, .. }, WorkerEvent::UninstallProgress(p)) => {
                     state.screen = UninstallerScreen::Removing { progress: p };
                 }
                 (WindowMode::Uninstaller { state, .. }, WorkerEvent::UninstallDone) => {
@@ -415,7 +420,11 @@ impl WindowCtx {
         let changed = match &mut self.mode {
             WindowMode::Installer { state, hits, .. } => {
                 // Reverse search so top-most buttons win over DragBar
-                let hit = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)).map(|(_, h)| *h);
+                let hit = hits
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| r.contains(lx, ly))
+                    .map(|(_, h)| *h);
                 if hit != state.hovered {
                     state.hovered = hit;
                     true
@@ -424,7 +433,11 @@ impl WindowCtx {
                 }
             }
             WindowMode::Uninstaller { state, hits, .. } => {
-                let hit = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)).map(|(_, h)| *h);
+                let hit = hits
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| r.contains(lx, ly))
+                    .map(|(_, h)| *h);
                 if hit != state.hovered {
                     state.hovered = hit;
                     true
@@ -462,6 +475,10 @@ impl WindowCtx {
                 if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
                     match *hit {
                         InstallerHit::DragBar => action = Action::Drag,
+                        InstallerHit::ThemeToggle => {
+                            state.light_mode = !state.light_mode;
+                            needs_redraw = true;
+                        }
                         InstallerHit::LangToggle => {
                             state.opts.lang = state.opts.lang.toggle();
                             needs_redraw = true;
@@ -520,14 +537,18 @@ impl WindowCtx {
                 if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
                     match *hit {
                         UninstallerHit::DragBar => action = Action::Drag,
+                        UninstallerHit::ThemeToggle => {
+                            state.light_mode = !state.light_mode;
+                            needs_redraw = true;
+                        }
                         UninstallerHit::LangToggle => {
                             state.lang = state.lang.toggle();
                             needs_redraw = true;
                         }
                         UninstallerHit::Minimize => action = Action::Minimize,
-                        UninstallerHit::Close
-                        | UninstallerHit::Cancel
-                        | UninstallerHit::Finish => action = Action::Close,
+                        UninstallerHit::Close | UninstallerHit::Cancel | UninstallerHit::Finish => {
+                            action = Action::Close
+                        }
                         UninstallerHit::TogglePurgeData => {
                             state.purge_data = !state.purge_data;
                             needs_redraw = true;
@@ -539,6 +560,7 @@ impl WindowCtx {
         }
 
         if needs_redraw {
+            self.apply_dwm_theme();
             self.redraw();
         }
 
@@ -637,7 +659,11 @@ fn execute_window_command(hwnd: HWND, cell: &RefCell<WindowCtx>, cmd: WindowComm
             if let Some(chosen) = win32_ops::pick_folder_dialog(hwnd as isize, title) {
                 let final_dir = if chosen
                     .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase().contains("minclean"))
+                    .map(|n| {
+                        n.to_string_lossy()
+                            .to_ascii_lowercase()
+                            .contains("minclean")
+                    })
                     .unwrap_or(false)
                 {
                     chosen
@@ -854,6 +880,36 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+fn apply_setup_dwm_chrome(hwnd: HWND, light_mode: bool) {
+    unsafe {
+        let dark: i32 = i32::from(!light_mode);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let round: i32 = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &round as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border_bgr: u32 = if light_mode {
+            0x00D4_DDD9 // Subtle Warm Porcelain Slate border
+        } else {
+            0x0030_3226 // Subtle Sage Slate border (#263230 in 0x00BBGGRR)
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_bgr as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -921,35 +977,29 @@ fn run_window_loop(title: &str, logical_w: u32, logical_h: u32, mode: WindowMode
             SWP_NOZORDER,
         );
 
-        // Windows 11 DWM rounded corners + dark immersive frame + subtle dark border
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let round: i32 = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &round as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let border_bgr: u32 = 0x0030_3226; // Subtle Sage Slate border (#263230 in 0x00BBGGRR)
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            &border_bgr as *const _ as *const _,
-            std::mem::size_of::<u32>() as u32,
-        );
+        let initial_light = match &mode {
+            WindowMode::Installer { state, .. } => state.light_mode,
+            WindowMode::Uninstaller { state, .. } => state.light_mode,
+        };
+        apply_setup_dwm_chrome(hwnd, initial_light);
 
         let assets = RenderAssets::load();
         let canvas = Canvas::new(logical_w, logical_h, scale);
 
-        let auto_start_install = matches!(&mode, WindowMode::Installer { auto_start: true, .. });
-        let auto_start_uninstall =
-            matches!(&mode, WindowMode::Uninstaller { auto_start: true, .. });
+        let auto_start_install = matches!(
+            &mode,
+            WindowMode::Installer {
+                auto_start: true,
+                ..
+            }
+        );
+        let auto_start_uninstall = matches!(
+            &mode,
+            WindowMode::Uninstaller {
+                auto_start: true,
+                ..
+            }
+        );
 
         let ctx = WindowCtx {
             hwnd,
@@ -1012,11 +1062,7 @@ pub fn launch_installer_window(
     );
 }
 
-pub fn launch_uninstaller_window(
-    state: UninstallerState,
-    is_worker_mode: bool,
-    auto_start: bool,
-) {
+pub fn launch_uninstaller_window(state: UninstallerState, is_worker_mode: bool, auto_start: bool) {
     run_window_loop(
         "Uninstall MinClean",
         UNINSTALLER_W,

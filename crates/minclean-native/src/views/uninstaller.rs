@@ -1,20 +1,18 @@
-use crate::app::{Message, MinCleanApp, UninstFilter, UninstSort};
+use crate::app::{Message, MinCleanApp, UninstFilter, UninstSort, UNINST_SEARCH_ID};
 use crate::i18n::{format_bytes, format_install_date};
 use crate::icons;
-use crate::theme::{
-    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, SOFT_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{self, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use iced::border;
 use iced::widget::{
     button, column, container, image, mouse_area, opaque, row, scrollable, space, text, text_input,
-    Column,
+    Column, Id,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use minclean_core::uninstaller::{LeftoverConfidence, LeftoverKind};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
+    let p = app.palette();
 
     let store_count = app
         .installed_apps
@@ -29,7 +27,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 text(l.t("Gỡ Cài Đặt Sạch Tàn Dư", "Deep Uninstaller"))
                     .size(18)
                     .font(INTER_BOLD)
-                    .color(TEXT_PRIMARY),
+                    .color(p.text_primary),
                 container(
                     text(format!(
                         "{} {}",
@@ -38,34 +36,38 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     ))
                     .size(11)
                     .font(MONO_MEDIUM)
-                    .color(TEXT_SECONDARY)
+                    .color(p.text_secondary)
                 )
                 .padding([2, 9])
-                .style(theme::pill_badge_style(TEXT_MUTED)),
+                .style(theme::pill_badge_style(p, p.text_muted)),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
             text(l.t(
-                "Hỗ trợ ứng dụng Win32/MSI & Microsoft Store (MSIX), quét tàn dư theo điểm tin cậy & sao lưu .reg tự động",
-                "Supports Win32/MSI & Microsoft Store (MSIX) apps, confidence-scored leftover scan & automatic .reg backups"
+                "Hỗ trợ Win32/MSI, Microsoft Store (MSIX) & Quiet Uninstall, quét tàn dư theo điểm tin cậy & sao lưu .reg tự động",
+                "Supports Win32/MSI, Microsoft Store (MSIX) & Quiet Uninstall, confidence-scored leftover scan & automatic .reg backups"
             ))
             .size(12.5)
-            .color(TEXT_SECONDARY),
+            .color(p.text_secondary),
         ]
         .spacing(4),
         space::horizontal(),
         text_input(
-            l.t("Tìm ứng dụng hoặc hãng...", "Search apps or publishers..."),
+            l.t(
+                "Tìm ứng dụng hoặc hãng... (Ctrl+F)",
+                "Search apps or publishers... (Ctrl+F)"
+            ),
             &app.uninst_search,
         )
+        .id(Id::new(UNINST_SEARCH_ID))
         .on_input(Message::UninstSearchChanged)
         .padding([8, 12])
         .size(12)
-        .style(theme::aurora_input_style)
-        .width(Length::Fixed(230.0)),
+        .style(theme::input_style(p))
+        .width(Length::Fixed(240.0)),
         button(
             row![
-                icons::refresh(14.0, SAGE_JADE),
+                icons::refresh(14.0, p.sage_jade),
                 text(if app.uninst_loading {
                     l.t("Đang tải...", "Loading...")
                 } else {
@@ -78,7 +80,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .align_y(Alignment::Center)
         )
         .padding([8, 14])
-        .style(theme::ghost_pill_btn)
+        .style(theme::ghost_pill_btn(p))
         .on_press_maybe((!app.uninst_loading).then_some(Message::RefreshInstalledApps)),
     ]
     .spacing(10)
@@ -95,34 +97,66 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .font(INTER_MEDIUM)
         )
         .padding([5, 11])
-        .style(theme::drive_pill_btn(app.uninst_filter == UninstFilter::All))
+        .style(theme::drive_pill_btn(
+            p,
+            app.uninst_filter == UninstFilter::All
+        ))
         .on_press(Message::SetUninstFilter(UninstFilter::All)),
-        button(text(format!("Win32 / MSI ({win32_count})")).size(11.5).font(INTER_MEDIUM))
-            .padding([5, 11])
-            .style(theme::drive_pill_btn(app.uninst_filter == UninstFilter::Win32))
-            .on_press(Message::SetUninstFilter(UninstFilter::Win32)),
+        button(
+            text(format!("Win32 / MSI ({win32_count})"))
+                .size(11.5)
+                .font(INTER_MEDIUM)
+        )
+        .padding([5, 11])
+        .style(theme::drive_pill_btn(
+            p,
+            app.uninst_filter == UninstFilter::Win32
+        ))
+        .on_press(Message::SetUninstFilter(UninstFilter::Win32)),
         button(
             text(format!("Microsoft Store ({store_count})"))
                 .size(11.5)
                 .font(INTER_MEDIUM)
         )
         .padding([5, 11])
-        .style(theme::drive_pill_btn(app.uninst_filter == UninstFilter::Store))
+        .style(theme::drive_pill_btn(
+            p,
+            app.uninst_filter == UninstFilter::Store
+        ))
         .on_press(Message::SetUninstFilter(UninstFilter::Store)),
         space::horizontal(),
-        text(l.t("Sắp xếp:", "Sort:")).size(11.5).color(TEXT_MUTED),
-        button(text(l.t("Dung lượng", "Size")).size(11.5).font(INTER_MEDIUM))
-            .padding([5, 10])
-            .style(theme::drive_pill_btn(app.uninst_sort == UninstSort::Size))
-            .on_press(Message::SetUninstSort(UninstSort::Size)),
+        text(l.t("Sắp xếp:", "Sort:"))
+            .size(11.5)
+            .color(p.text_muted),
+        button(
+            text(l.t("Dung lượng", "Size"))
+                .size(11.5)
+                .font(INTER_MEDIUM)
+        )
+        .padding([5, 10])
+        .style(theme::drive_pill_btn(
+            p,
+            app.uninst_sort == UninstSort::Size
+        ))
+        .on_press(Message::SetUninstSort(UninstSort::Size)),
         button(text(l.t("Tên A-Z", "Name")).size(11.5).font(INTER_MEDIUM))
             .padding([5, 10])
-            .style(theme::drive_pill_btn(app.uninst_sort == UninstSort::Name))
+            .style(theme::drive_pill_btn(
+                p,
+                app.uninst_sort == UninstSort::Name
+            ))
             .on_press(Message::SetUninstSort(UninstSort::Name)),
-        button(text(l.t("Ngày cài", "Install Date")).size(11.5).font(INTER_MEDIUM))
-            .padding([5, 10])
-            .style(theme::drive_pill_btn(app.uninst_sort == UninstSort::Date))
-            .on_press(Message::SetUninstSort(UninstSort::Date)),
+        button(
+            text(l.t("Ngày cài", "Install Date"))
+                .size(11.5)
+                .font(INTER_MEDIUM)
+        )
+        .padding([5, 10])
+        .style(theme::drive_pill_btn(
+            p,
+            app.uninst_sort == UninstSort::Date
+        ))
+        .on_press(Message::SetUninstSort(UninstSort::Date)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -137,7 +171,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 ))
                 .size(14)
                 .font(INTER_MEDIUM)
-                .color(TEXT_SECONDARY),
+                .color(p.text_secondary),
             ]
             .spacing(12)
             .align_x(Alignment::Center),
@@ -185,19 +219,21 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .to_ascii_lowercase()
                     .cmp(&b.app.display_name.to_ascii_lowercase())
             }),
-            UninstSort::Date => filtered.sort_by(|a, b| b.app.install_date.cmp(&a.app.install_date)),
+            UninstSort::Date => {
+                filtered.sort_by(|a, b| b.app.install_date.cmp(&a.app.install_date))
+            }
         }
 
         if filtered.is_empty() {
             container(
                 column![
-                    icons::uninstall(38.0, TEXT_MUTED),
+                    icons::uninstall(38.0, p.text_muted),
                     text(l.t(
                         "Không tìm thấy ứng dụng phù hợp với bộ lọc hiện tại.",
                         "No applications match the current search or filter."
                     ))
                     .size(13)
-                    .color(TEXT_SECONDARY),
+                    .color(p.text_secondary),
                 ]
                 .spacing(10)
                 .align_x(Alignment::Center),
@@ -218,9 +254,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .height(Length::Fixed(26.0))
                         .into()
                 } else if item.app.is_store_app {
-                    icons::sparkles(16.0, SAGE_JADE).into()
+                    icons::sparkles(16.0, p.sage_jade).into()
                 } else {
-                    icons::uninstall(16.0, TEXT_MUTED).into()
+                    icons::uninstall(16.0, p.text_muted).into()
                 };
 
                 let icon_box = container(icon_el)
@@ -228,10 +264,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .height(Length::Fixed(36.0))
                     .center_x(Length::Fixed(36.0))
                     .center_y(Length::Fixed(36.0))
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.045))),
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.bg_pill_idle)),
                         border: Border {
-                            color: theme::BORDER_SUBTLE,
+                            color: p.border_subtle,
                             width: 1.0,
                             radius: border::Radius::from(10.0),
                         },
@@ -241,7 +277,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let mut meta_row = row![text(item.app.display_name.clone())
                     .size(13.5)
                     .font(INTER_SEMIBOLD)
-                    .color(TEXT_PRIMARY)]
+                    .color(p.text_primary)]
                 .spacing(8)
                 .align_y(Alignment::Center);
 
@@ -251,17 +287,17 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text(format!("v{}", item.app.version))
                                 .size(10)
                                 .font(MONO_MEDIUM)
-                                .color(TEXT_SECONDARY),
+                                .color(p.text_secondary),
                         )
                         .padding([1, 6])
-                        .style(theme::pill_badge_style(TEXT_MUTED)),
+                        .style(theme::pill_badge_style(p, p.text_muted)),
                     );
                 }
 
                 let hive_col = if item.app.is_store_app {
-                    SAGE_JADE
+                    p.sage_jade
                 } else {
-                    TEXT_MUTED
+                    p.text_muted
                 };
                 meta_row = meta_row.push(
                     container(
@@ -271,10 +307,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .color(hive_col),
                     )
                     .padding([1, 6])
-                    .style(theme::pill_badge_style(hive_col)),
+                    .style(theme::pill_badge_style(p, hive_col)),
                 );
 
-                // Clean subtitle with no stray leading separator when publisher is empty
                 let mut sub_parts: Vec<String> = Vec::new();
                 if !item.app.publisher.is_empty() {
                     sub_parts.push(item.app.publisher.clone());
@@ -299,25 +334,40 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 };
 
                 let open_loc_el: Element<'_, Message> = if !item.app.install_location.is_empty() {
-                    button(icons::external(13.5, TEXT_SECONDARY))
+                    button(icons::external(13.5, p.text_secondary))
                         .padding(6)
-                        .style(theme::win_control_btn(false))
+                        .style(theme::win_control_btn(p, false))
                         .on_press(Message::OpenInExplorer(item.app.install_location.clone()))
                         .into()
                 } else {
                     space::horizontal().width(Length::Fixed(0.0)).into()
                 };
 
+                let quiet_btn: Element<'_, Message> =
+                    if !item.app.quiet_uninstall_string.trim().is_empty() {
+                        button(text(l.t("Gỡ im lặng", "Quiet")).size(11).font(INTER_MEDIUM))
+                            .padding([6, 10])
+                            .style(theme::accent_soft_btn(p, p.warm_amber))
+                            .on_press_maybe(
+                                app.uninst_busy_id
+                                    .is_none()
+                                    .then(|| Message::LaunchAppUninstall(item.app.clone(), true)),
+                            )
+                            .into()
+                    } else {
+                        space::horizontal().width(Length::Fixed(0.0)).into()
+                    };
+
                 let card = container(
                     row![
                         icon_box,
-                        column![meta_row, text(sub).size(11).color(TEXT_MUTED),]
+                        column![meta_row, text(sub).size(11).color(p.text_muted),]
                             .spacing(3)
                             .width(Length::Fill),
                         text(size_txt)
                             .size(12.5)
                             .font(MONO_MEDIUM)
-                            .color(TEXT_SECONDARY)
+                            .color(p.text_secondary)
                             .width(Length::Fixed(82.0)),
                         open_loc_el,
                         button(
@@ -326,11 +376,12 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                 .font(INTER_MEDIUM)
                         )
                         .padding([6, 12])
-                        .style(theme::ghost_pill_btn)
+                        .style(theme::ghost_pill_btn(p))
                         .on_press(Message::ScanAppLeftovers(item.app.clone(), false)),
+                        quiet_btn,
                         button(
                             row![
-                                icons::uninstall(13.0, MUTED_CORAL),
+                                icons::uninstall(13.0, p.muted_coral),
                                 text(if is_busy {
                                     l.t("Đang gỡ...", "Removing...")
                                 } else {
@@ -343,26 +394,26 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .align_y(Alignment::Center)
                         )
                         .padding([6, 12])
-                        .style(theme::accent_soft_btn(MUTED_CORAL))
+                        .style(theme::accent_soft_btn(p, p.muted_coral))
                         .on_press_maybe(
                             app.uninst_busy_id
                                 .is_none()
-                                .then(|| Message::LaunchAppUninstall(item.app.clone()))
+                                .then(|| Message::LaunchAppUninstall(item.app.clone(), false))
                         ),
                     ]
-                    .spacing(10)
+                    .spacing(8)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([11, 14])
-                .style(theme::aurora_card_style);
+                .style(theme::card_style(p));
 
                 rows_col = rows_col.push(card);
             }
 
             scrollable(rows_col.padding([0, 4]))
                 .height(Length::Fill)
-                .style(theme::aurora_scrollable_style)
+                .style(theme::scrollable_style(p))
                 .into()
         }
     };
@@ -376,6 +427,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     let report = app.leftover_report.as_ref()?;
     let l = app.lang;
+    let p = app.palette();
 
     let mut list_col = Column::new().spacing(8);
     if report.items.is_empty() {
@@ -383,10 +435,10 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             container(
                 text(l.t(
                     "Không phát hiện tàn dư tệp hay Registry nào còn sót lại!",
-                    "No leftover files or Registry keys detected!"
+                    "No leftover files or Registry keys detected!",
                 ))
                 .size(13)
-                .color(MINT_SLATE),
+                .color(p.mint_slate),
             )
             .width(Length::Fill)
             .padding(24)
@@ -396,9 +448,9 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         for item in &report.items {
             let checked = app.leftover_selected.contains(&item.id);
             let conf_col = match item.confidence {
-                LeftoverConfidence::High => MINT_SLATE,
-                LeftoverConfidence::Medium => WARM_AMBER,
-                LeftoverConfidence::Low => TEXT_MUTED,
+                LeftoverConfidence::High => p.mint_slate,
+                LeftoverConfidence::Medium => p.warm_amber,
+                LeftoverConfidence::Low => p.text_muted,
             };
             let conf_label = match item.confidence {
                 LeftoverConfidence::High => l.t("Tin cậy Cao", "High Confidence"),
@@ -406,9 +458,9 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 LeftoverConfidence::Low => l.t("Thấp", "Low"),
             };
             let kind_badge = match item.kind {
-                LeftoverKind::Registry => ("REG", SOFT_VIOLET),
-                LeftoverKind::Folder => ("DIR", SAGE_JADE),
-                LeftoverKind::File => ("FILE", WARM_AMBER),
+                LeftoverKind::Registry => ("REG", p.soft_violet),
+                LeftoverKind::Folder => ("DIR", p.sage_jade),
+                LeftoverKind::File => ("FILE", p.warm_amber),
             };
             let reason = match l {
                 crate::i18n::Lang::Vi => &item.reason_vi,
@@ -426,15 +478,15 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             .center_y(Length::Fixed(18.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(if checked {
-                    MUTED_CORAL
+                    p.muted_coral
                 } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.05)
+                    p.bg_pill_idle
                 })),
                 border: Border {
                     color: if checked {
-                        MUTED_CORAL
+                        p.muted_coral
                     } else {
-                        theme::BORDER_SOFT
+                        p.border_soft
                     },
                     width: 1.0,
                     radius: border::Radius::from(5.0),
@@ -442,7 +494,6 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 ..Default::default()
             });
 
-            // Accurate right-side size label: ONLY Registry shows "REG"; 0-byte file/dir shows "0 B"!
             let size_label = match item.kind {
                 LeftoverKind::Registry => "REG".to_string(),
                 LeftoverKind::Folder | LeftoverKind::File => format_bytes(item.size_bytes),
@@ -460,30 +511,25 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                                     .color(kind_badge.1)
                             )
                             .padding([1, 6])
-                            .style(theme::pill_badge_style(kind_badge.1)),
-                            container(
-                                text(conf_label)
-                                    .size(10)
-                                    .font(INTER_MEDIUM)
-                                    .color(conf_col)
-                            )
-                            .padding([1, 7])
-                            .style(theme::pill_badge_style(conf_col)),
-                            text(reason.clone()).size(11.5).color(TEXT_SECONDARY),
+                            .style(theme::pill_badge_style(p, kind_badge.1)),
+                            container(text(conf_label).size(10).font(INTER_MEDIUM).color(conf_col))
+                                .padding([1, 7])
+                                .style(theme::pill_badge_style(p, conf_col)),
+                            text(reason.clone()).size(11.5).color(p.text_secondary),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                         text(item.path.clone())
                             .size(11)
                             .font(MONO_MEDIUM)
-                            .color(TEXT_PRIMARY),
+                            .color(p.text_primary),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
                     text(size_label)
                         .size(12)
                         .font(MONO_MEDIUM)
-                        .color(TEXT_SECONDARY),
+                        .color(p.text_secondary),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -492,15 +538,15 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
             .padding([10, 14])
             .style(move |_, _| button::Style {
                 background: Some(Background::Color(if checked {
-                    theme::with_alpha(MUTED_CORAL, 0.08)
+                    theme::with_alpha(p.muted_coral, 0.08)
                 } else {
-                    theme::BG_CARD
+                    p.bg_card
                 })),
                 border: Border {
                     color: if checked {
-                        theme::with_alpha(MUTED_CORAL, 0.40)
+                        theme::with_alpha(p.muted_coral, 0.40)
                     } else {
-                        theme::BORDER_SUBTLE
+                        p.border_subtle
                     },
                     width: 1.0,
                     radius: border::Radius::from(12.0),
@@ -526,24 +572,24 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                         ))
                         .size(16)
                         .font(INTER_BOLD)
-                        .color(TEXT_PRIMARY),
+                        .color(p.text_primary),
                         row![
-                            icons::shield(13.0, MINT_SLATE),
+                            icons::shield(13.0, p.mint_slate),
                             text(l.t(
                                 "Tự động xuất bản sao lưu .reg riêng biệt trước khi xóa từng khóa Registry",
                                 "Automatically exports a unique .reg backup before deleting each Registry key"
                             ))
                             .size(11.5)
-                            .color(MINT_SLATE),
+                            .color(p.mint_slate),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
                     ]
                     .spacing(4),
                     space::horizontal(),
-                    button(icons::close(15.0, TEXT_SECONDARY))
+                    button(icons::close(15.0, p.text_secondary))
                         .padding(6)
-                        .style(theme::win_control_btn(false))
+                        .style(theme::win_control_btn(p, false))
                         .on_press(Message::CloseLeftoverModal),
                 ]
                 .align_y(Alignment::Center),
@@ -551,27 +597,27 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     Element::from(
                         container(
                             row![
-                                icons::shield(13.0, SAGE_JADE),
+                                icons::shield(13.0, p.sage_jade),
                                 text(l.t(
                                     "Thư mục hãng dùng chung đã được bảo vệ tự động (còn ứng dụng khác cùng hãng).",
                                     "Shared vendor directory protected automatically (other apps from same publisher remain)."
                                 ))
                                 .size(11.5)
-                                .color(SAGE_JADE),
+                                .color(p.sage_jade),
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding([8, 12])
-                        .style(theme::aurora_card_accent(SAGE_JADE)),
+                        .style(theme::card_accent(p, p.sage_jade)),
                     )
                 } else {
                     space::vertical().height(Length::Fixed(0.0)).into()
                 },
                 scrollable(list_col)
                     .height(Length::Fixed(340.0))
-                    .style(theme::aurora_scrollable_style),
+                    .style(theme::scrollable_style(p)),
                 row![
                     if !report.items.is_empty() {
                         Element::from(
@@ -585,7 +631,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                                 .font(INTER_MEDIUM),
                             )
                             .padding([7, 14])
-                            .style(theme::ghost_pill_btn)
+                            .style(theme::ghost_pill_btn(p))
                             .on_press(Message::ToggleSelectAllLeftovers),
                         )
                     } else {
@@ -594,7 +640,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                     space::horizontal(),
                     button(text(l.t("Đóng", "Close")).size(12.5).font(INTER_MEDIUM))
                         .padding([8, 16])
-                        .style(theme::ghost_pill_btn)
+                        .style(theme::ghost_pill_btn(p))
                         .on_press(Message::CloseLeftoverModal),
                     if sel_cnt > 0 {
                         Element::from(
@@ -607,7 +653,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                                 .font(INTER_SEMIBOLD),
                             )
                             .padding([8, 18])
-                            .style(theme::danger_cta_btn)
+                            .style(theme::danger_cta_btn(p))
                             .on_press(Message::ExecuteLeftoverClean),
                         )
                     } else {
@@ -621,7 +667,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
         )
         .max_width(740.0)
         .padding(22)
-        .style(theme::modal_card_style),
+        .style(theme::modal_card_style(p)),
     );
 
     Some(opaque(
@@ -631,7 +677,7 @@ pub fn leftover_modal(app: &MinCleanApp) -> Option<Element<'_, Message>> {
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
-                .style(theme::modal_backdrop_style),
+                .style(theme::modal_backdrop_style(p)),
         )
         .on_press(Message::CloseLeftoverModal),
     ))

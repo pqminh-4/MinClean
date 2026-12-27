@@ -1,29 +1,27 @@
 use crate::app::{Message, MinCleanApp};
 use crate::i18n::{format_bytes, format_count};
 use crate::icons;
-use crate::theme::{
-    self, WARM_AMBER, MUTED_CORAL, SAGE_JADE, MINT_SLATE, SOFT_VIOLET, INTER_BOLD,
-    INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM, TEXT_MUTED, TEXT_ON_CTA, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{self, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use iced::border;
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Element, Length};
 use minclean_core::cleaner::{CleanerCategory, SafetyLevel};
 
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
+    let p = app.palette();
 
     let total_reclaim: u64 = app.cleaner_targets.iter().map(|t| t.size_bytes).sum();
     let selected_bytes: u64 = app
         .cleaner_targets
         .iter()
-        .filter(|t| app.cleaner_selected.contains(&t.id) && t.size_bytes > 0)
+        .filter(|t| app.cleaner_selected.contains(&t.id) && t.size_bytes > 0 && !t.access_denied)
         .map(|t| t.size_bytes)
         .sum();
     let selected_count = app
         .cleaner_targets
         .iter()
-        .filter(|t| app.cleaner_selected.contains(&t.id) && t.size_bytes > 0)
+        .filter(|t| app.cleaner_selected.contains(&t.id) && t.size_bytes > 0 && !t.access_denied)
         .count();
 
     let header = row![
@@ -31,13 +29,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             text(l.t("Dọn rác Hệ thống, GPU & Ứng dụng", "System, GPU & App Cleaner"))
                 .size(18)
                 .font(INTER_BOLD)
-                .color(TEXT_PRIMARY),
+                .color(p.text_primary),
             text(l.t(
                 "Quét an toàn cache Windows, Thùng rác, Shader GPU (NVIDIA/AMD/Intel/DirectX) & mọi Profile trình duyệt",
                 "Safely reclaim Windows caches, Recycle Bin, GPU Shaders & all browser profiles"
             ))
             .size(12.5)
-            .color(TEXT_SECONDARY),
+            .color(p.text_secondary),
         ]
         .spacing(4),
         space::horizontal(),
@@ -49,7 +47,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .font(INTER_MEDIUM),
                 )
                 .padding([8, 14])
-                .style(theme::ghost_pill_btn)
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::ToggleSelectAllCleaner),
             )
         } else {
@@ -57,7 +55,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         },
         button(
             row![
-                icons::refresh(14.0, SAGE_JADE),
+                icons::refresh(14.0, p.sage_jade),
                 text(if app.cleaner_scanning {
                     l.t("Đang quét...", "Scanning...")
                 } else {
@@ -70,7 +68,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .align_y(Alignment::Center)
         )
         .padding([9, 16])
-        .style(theme::ghost_pill_btn)
+        .style(theme::ghost_pill_btn(p))
         .on_press_maybe((!app.cleaner_scanning).then_some(Message::ScanSystemJunk)),
     ]
     .spacing(8)
@@ -81,41 +79,41 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             column![
                 text(l.t("Có thể giải phóng", "Reclaimable Space"))
                     .size(11.5)
-                    .color(TEXT_SECONDARY),
+                    .color(p.text_secondary),
                 text(format_bytes(total_reclaim))
                     .size(22)
                     .font(INTER_BOLD)
-                    .color(MINT_SLATE),
+                    .color(p.mint_slate),
             ]
             .spacing(4)
         )
         .width(Length::FillPortion(1))
         .padding(16)
-        .style(theme::aurora_card_style),
+        .style(theme::card_style(p)),
         container(
             column![
                 text(l.t("Đã chọn dọn", "Selected to Clean"))
                     .size(11.5)
-                    .color(TEXT_SECONDARY),
+                    .color(p.text_secondary),
                 text(format_bytes(selected_bytes))
                     .size(22)
                     .font(INTER_BOLD)
-                    .color(SAGE_JADE),
+                    .color(p.sage_jade),
             ]
             .spacing(4)
         )
         .width(Length::FillPortion(1))
         .padding(16)
-        .style(theme::aurora_card_style),
+        .style(theme::card_style(p)),
         container(
             column![
                 row![
                     icons::shield(
                         14.0,
                         if app.cleaner_permanent {
-                            MUTED_CORAL
+                            p.muted_coral
                         } else {
-                            MINT_SLATE
+                            p.mint_slate
                         }
                     ),
                     text(if app.cleaner_permanent {
@@ -126,9 +124,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .size(12)
                     .font(INTER_SEMIBOLD)
                     .color(if app.cleaner_permanent {
-                        MUTED_CORAL
+                        p.muted_coral
                     } else {
-                        MINT_SLATE
+                        p.mint_slate
                     }),
                 ]
                 .spacing(6)
@@ -143,51 +141,51 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .font(INTER_MEDIUM)
                 )
                 .padding([5, 11])
-                .style(theme::ghost_pill_btn)
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::ToggleCleanerPermanent),
             ]
             .spacing(8)
         )
         .width(Length::FillPortion(1))
         .padding(16)
-        .style(theme::aurora_card_style),
+        .style(theme::card_style(p)),
     ]
     .spacing(12);
 
     let gpu_notice = container(
         row![
-            icons::sparkles(14.0, SAGE_JADE),
+            icons::sparkles(14.0, p.sage_jade),
             text(l.t(
                 "Dọn GPU Shader Cache hoàn toàn an toàn; game có thể biên dịch lại shader nhẹ ở lần mở đầu tiên.",
                 "Clearing GPU shader caches is safe; games may briefly recompile shaders on next launch."
             ))
             .size(12)
-            .color(TEXT_SECONDARY),
+            .color(p.text_secondary),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([10, 14])
-    .style(theme::aurora_card_accent(SAGE_JADE));
+    .style(theme::card_accent(p, p.sage_jade));
 
     let body: Element<'_, Message> = if app.cleaner_targets.is_empty() {
         container(
             column![
-                icons::sparkles(42.0, MINT_SLATE),
+                icons::sparkles(42.0, p.mint_slate),
                 text(if app.cleaner_scanning {
                     l.t(
                         "Đang quét cache Windows, GPU Shader & các trình duyệt...",
-                        "Scanning Windows, GPU Shader & browser caches..."
+                        "Scanning Windows, GPU Shader & browser caches...",
                     )
                 } else {
                     l.t(
                         "Nhấn \"Quét rác ngay\" để kiểm tra cache Windows & GPU Shader",
-                        "Click \"Scan Now\" to inspect Windows & GPU Shader caches"
+                        "Click \"Scan Now\" to inspect Windows & GPU Shader caches",
                     )
                 })
                 .size(13.5)
-                .color(TEXT_SECONDARY),
+                .color(p.text_secondary),
             ]
             .spacing(12)
             .align_x(Alignment::Center),
@@ -204,19 +202,19 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 CleanerCategory::Windows,
                 "HỆ THỐNG WINDOWS",
                 "WINDOWS SYSTEM",
-                SAGE_JADE,
+                p.sage_jade,
             ),
             (
                 CleanerCategory::GpuShader,
                 "GPU SHADER CACHES",
                 "GPU SHADER CACHES",
-                MINT_SLATE,
+                p.mint_slate,
             ),
             (
                 CleanerCategory::AppBrowser,
                 "TRÌNH DUYỆT & ỨNG DỤNG DEV",
                 "BROWSERS & DEV APPS",
-                SOFT_VIOLET,
+                p.soft_violet,
             ),
         ] {
             let group: Vec<_> = app
@@ -238,7 +236,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     && item.size_bytes > 0
                     && !item.access_denied;
                 let check_box = container(if checked {
-                    Element::from(icons::check(12.0, TEXT_ON_CTA))
+                    Element::from(icons::check(12.0, p.text_on_cta))
                 } else {
                     space::horizontal().into()
                 })
@@ -248,16 +246,12 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .center_y(Length::Fixed(18.0))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if checked {
-                        MINT_SLATE
+                        p.sage_jade
                     } else {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.05)
+                        p.bg_pill_idle
                     })),
                     border: Border {
-                        color: if checked {
-                            MINT_SLATE
-                        } else {
-                            theme::BORDER_SOFT
-                        },
+                        color: if checked { p.sage_jade } else { p.border_soft },
                         width: 1.0,
                         radius: border::Radius::from(5.0),
                     },
@@ -276,7 +270,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 let mut badges = row![text(name.clone())
                     .size(13.5)
                     .font(INTER_SEMIBOLD)
-                    .color(TEXT_PRIMARY)]
+                    .color(p.text_primary)]
                 .spacing(8)
                 .align_y(Alignment::Center);
 
@@ -286,10 +280,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text("ADMIN")
                                 .size(9.5)
                                 .font(MONO_MEDIUM)
-                                .color(WARM_AMBER),
+                                .color(p.warm_amber),
                         )
                         .padding([1, 6])
-                        .style(theme::pill_badge_style(WARM_AMBER)),
+                        .style(theme::pill_badge_style(p, p.warm_amber)),
                     );
                 }
                 if item.safety == SafetyLevel::Caution {
@@ -298,10 +292,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             text(l.t("CẨN TRỌNG", "CAUTION"))
                                 .size(9.5)
                                 .font(MONO_MEDIUM)
-                                .color(MUTED_CORAL),
+                                .color(p.muted_coral),
                         )
                         .padding([1, 6])
-                        .style(theme::pill_badge_style(MUTED_CORAL)),
+                        .style(theme::pill_badge_style(p, p.muted_coral)),
                     );
                 }
 
@@ -310,10 +304,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(l.t("Cần Admin", "Needs Admin"))
                             .size(12.5)
                             .font(INTER_SEMIBOLD)
-                            .color(WARM_AMBER),
+                            .color(p.warm_amber),
                         text(l.t("Bật MFT Turbo ở trên", "Elevate above"))
                             .size(10)
-                            .color(TEXT_MUTED),
+                            .color(p.text_muted),
                     ]
                     .align_x(Alignment::End)
                     .spacing(2)
@@ -324,9 +318,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .size(14)
                             .font(MONO_MEDIUM)
                             .color(if item.size_bytes > 0 {
-                                TEXT_PRIMARY
+                                p.text_primary
                             } else {
-                                TEXT_MUTED
+                                p.text_muted
                             }),
                         text(format!(
                             "{} {}",
@@ -335,7 +329,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         ))
                         .size(10.5)
                         .font(MONO_MEDIUM)
-                        .color(TEXT_MUTED),
+                        .color(p.text_muted),
                     ]
                     .align_x(Alignment::End)
                     .spacing(2)
@@ -347,7 +341,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         check_box,
                         column![
                             badges,
-                            text(desc.clone()).size(11.5).color(TEXT_SECONDARY),
+                            text(desc.clone()).size(11.5).color(p.text_secondary),
                         ]
                         .spacing(3)
                         .width(Length::Fill),
@@ -358,9 +352,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 )
                 .width(Length::Fill)
                 .padding([12, 14])
-                .style(|_, _| button::Style {
+                .style(move |_, _| button::Style {
                     background: None,
-                    text_color: TEXT_PRIMARY,
+                    text_color: p.text_primary,
                     ..Default::default()
                 })
                 .on_press_maybe(
@@ -368,17 +362,20 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .then(|| Message::ToggleCleanerTarget(item.id.clone())),
                 );
 
-                // Sibling trailing action (NO nested button!)
                 let trailing_action: Element<'_, Message> = if item.access_denied {
-                    button(text(l.t("Nâng quyền", "Elevate")).size(11).font(INTER_MEDIUM))
-                        .padding([6, 10])
-                        .style(theme::accent_soft_btn(WARM_AMBER))
-                        .on_press(Message::TriggerElevate)
-                        .into()
+                    button(
+                        text(l.t("Nâng quyền", "Elevate"))
+                            .size(11)
+                            .font(INTER_MEDIUM),
+                    )
+                    .padding([6, 10])
+                    .style(theme::accent_soft_btn(p, p.warm_amber))
+                    .on_press(Message::TriggerElevate)
+                    .into()
                 } else if let Some(first_path) = item.paths.first() {
-                    button(icons::external(14.0, TEXT_SECONDARY))
+                    button(icons::external(14.0, p.text_secondary))
                         .padding(7)
-                        .style(theme::win_control_btn(false))
+                        .style(theme::win_control_btn(p, false))
                         .on_press(Message::OpenInExplorer(first_path.clone()))
                         .into()
                 } else {
@@ -399,15 +396,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if checked {
-                        Color::from_rgba(0.133, 0.639, 0.455, 0.09)
+                        theme::with_alpha(p.sage_jade, if p.is_dark { 0.09 } else { 0.08 })
                     } else {
-                        theme::BG_CARD
+                        p.bg_card
                     })),
                     border: Border {
                         color: if checked {
-                            theme::with_alpha(MINT_SLATE, 0.42)
+                            theme::with_alpha(p.sage_jade, 0.44)
                         } else {
-                            theme::BORDER_SUBTLE
+                            p.border_subtle
                         },
                         width: 1.0,
                         radius: border::Radius::from(13.0),
@@ -422,7 +419,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
         scrollable(sections.padding([0, 4]))
             .height(Length::Fill)
-            .style(theme::aurora_scrollable_style)
+            .style(theme::scrollable_style(p))
             .into()
     };
 
@@ -441,18 +438,18 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 ))
                 .size(12.5)
                 .font(MONO_MEDIUM)
-                .color(TEXT_SECONDARY),
+                .color(p.text_secondary),
                 button(
                     text(l.t("Xem trước (Dry-Run)", "Dry-Run Preview"))
                         .size(12)
                         .font(INTER_MEDIUM)
                 )
                 .padding([8, 14])
-                .style(theme::ghost_pill_btn)
+                .style(theme::ghost_pill_btn(p))
                 .on_press(Message::PreviewCleanSystem),
                 button(
                     row![
-                        icons::sparkles(15.0, TEXT_ON_CTA),
+                        icons::sparkles(15.0, p.text_on_cta),
                         text(format!(
                             "{} ({})",
                             l.t("Dọn mục đã chọn", "Clean Selected"),
@@ -465,14 +462,14 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .align_y(Alignment::Center)
                 )
                 .padding([9, 20])
-                .style(theme::aurora_cta_btn)
+                .style(theme::primary_cta_btn(p))
                 .on_press(Message::RequestCleanSystem),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         )
         .padding([8, 14])
-        .style(theme::floating_dock_style);
+        .style(theme::floating_dock_style(p));
 
         page = page.push(container(dock).width(Length::Fill).center_x(Length::Fill));
     }

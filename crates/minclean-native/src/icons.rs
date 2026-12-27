@@ -64,27 +64,83 @@ const SVG_MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const SVG_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>"##;
 const SVG_UPDATE_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>"##;
 const SVG_DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"##;
+const SVG_SUN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>"##;
+const SVG_MOON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.7 6.7 0 0 0 11 11z"/></svg>"##;
+const SVG_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"##;
+const SVG_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
 
-pub fn drive(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_DRIVE, size, color) }
-pub fn sparkles(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_SPARKLES, size, color) }
-pub fn terminal(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_TERMINAL, size, color) }
-pub fn dedup(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_DEDUP, size, color) }
-pub fn uninstall(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_UNINSTALL, size, color) }
-pub fn settings(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_SETTINGS, size, color) }
-pub fn sunburst(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_SUNBURST, size, color) }
-pub fn treemap(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_TREEMAP, size, color) }
-pub fn shield(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_SHIELD, size, color) }
-pub fn zap(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_ZAP, size, color) }
-pub fn folder(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_FOLDER, size, color) }
-pub fn link(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_LINK, size, color) }
-pub fn external(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_EXTERNAL, size, color) }
-pub fn refresh(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_REFRESH, size, color) }
-pub fn check(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_CHECK, size, color) }
-pub fn minimize(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_MINIMIZE, size, color) }
-pub fn maximize(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_MAXIMIZE, size, color) }
-pub fn close(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_CLOSE, size, color) }
-pub fn update_up(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_UPDATE_UP, size, color) }
-pub fn download(size: f32, color: Color) -> svg::Svg<'static> { icon_widget(SVG_DOWNLOAD, size, color) }
+pub fn drive(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_DRIVE, size, color)
+}
+pub fn sparkles(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SPARKLES, size, color)
+}
+pub fn terminal(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_TERMINAL, size, color)
+}
+pub fn dedup(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_DEDUP, size, color)
+}
+pub fn uninstall(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_UNINSTALL, size, color)
+}
+pub fn settings(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SETTINGS, size, color)
+}
+pub fn sunburst(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SUNBURST, size, color)
+}
+pub fn treemap(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_TREEMAP, size, color)
+}
+pub fn shield(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SHIELD, size, color)
+}
+pub fn zap(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_ZAP, size, color)
+}
+pub fn folder(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_FOLDER, size, color)
+}
+pub fn link(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_LINK, size, color)
+}
+pub fn external(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_EXTERNAL, size, color)
+}
+pub fn refresh(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_REFRESH, size, color)
+}
+pub fn check(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_CHECK, size, color)
+}
+pub fn minimize(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_MINIMIZE, size, color)
+}
+pub fn maximize(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_MAXIMIZE, size, color)
+}
+pub fn close(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_CLOSE, size, color)
+}
+pub fn update_up(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_UPDATE_UP, size, color)
+}
+pub fn download(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_DOWNLOAD, size, color)
+}
+pub fn sun(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SUN, size, color)
+}
+pub fn moon(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_MOON, size, color)
+}
+pub fn search(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_SEARCH, size, color)
+}
+pub fn copy(size: f32, color: Color) -> svg::Svg<'static> {
+    icon_widget(SVG_COPY, size, color)
+}
 
 /// Official MinLogo v2.0 mark for MinClean.
 pub fn brand_orb<'a, Message: 'a>(size: f32) -> Element<'a, Message> {

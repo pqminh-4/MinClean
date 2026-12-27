@@ -105,8 +105,7 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
 
     if let Some(secret_path) = out_secret_file {
         if let Some(parent) = secret_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating parent dir: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| format!("Failed creating parent dir: {e}"))?;
         }
         fs::write(&secret_path, format!("{priv_b64}\n"))
             .map_err(|e| format!("Failed writing private key file: {e}"))?;
@@ -281,8 +280,8 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     vk.verify_strict(&raw_manifest, &sig)
         .map_err(|e| format!("Ed25519 signature verification FAILED: {e}"))?;
 
-    let parsed: UpdateManifest = serde_json::from_slice(&raw_manifest)
-        .map_err(|e| format!("Manifest JSON invalid: {e}"))?;
+    let parsed: UpdateManifest =
+        serde_json::from_slice(&raw_manifest).map_err(|e| format!("Manifest JSON invalid: {e}"))?;
 
     println!(
         "OK: Ed25519 signature verified for MinClean v{}",
@@ -339,7 +338,10 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         && &stub_bytes[stub_bytes.len() - SFX_TRAILER_LEN..stub_bytes.len() - SFX_TRAILER_LEN + 8]
             == SFX_MAGIC
     {
-        return Err("Stub already contains an MCSFX001 trailer; pass a clean minclean-setup.exe".to_string());
+        return Err(
+            "Stub already contains an MCSFX001 trailer; pass a clean minclean-setup.exe"
+                .to_string(),
+        );
     }
 
     let mut payload_file = File::open(&payload)

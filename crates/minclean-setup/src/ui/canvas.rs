@@ -1,5 +1,5 @@
 use crate::sfx::decompress_embedded_lzma2;
-use crate::ui::theme::{self, BORDER_SOFT, MINT_SLATE, SAGE_JADE, SPECULAR_TOP, TEXT_PRIMARY};
+use crate::ui::theme::{self, SetupPalette};
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 use tiny_skia::{
@@ -77,7 +77,12 @@ impl RenderAssets {
         }
     }
 
-    fn rasterize_cached(&mut self, kind: FontKind, px_tenths: u32, ch: char) -> &(Metrics, Vec<u8>) {
+    fn rasterize_cached(
+        &mut self,
+        kind: FontKind,
+        px_tenths: u32,
+        ch: char,
+    ) -> &(Metrics, Vec<u8>) {
         let key = (kind, px_tenths, ch);
         if !self.glyph_cache.contains_key(&key) {
             let size = (px_tenths as f32) / 10.0;
@@ -207,7 +212,8 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap.fill_rect(r, &paint, Transform::identity(), None);
+            self.pixmap
+                .fill_rect(r, &paint, Transform::identity(), None);
         }
     }
 
@@ -218,8 +224,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -280,8 +291,13 @@ impl Canvas {
                     anti_alias: true,
                     ..Paint::default()
                 };
-                self.pixmap
-                    .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                self.pixmap.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
     }
@@ -317,17 +333,29 @@ impl Canvas {
                     anti_alias: true,
                     ..Paint::default()
                 };
-                self.pixmap
-                    .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                self.pixmap.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
     }
 
     /// Draws a subtle 1px top specular hairline inset inside a rounded card or button.
-    pub fn draw_top_specular_hairline(&mut self, x: f32, y: f32, w: f32, radius: f32) {
+    pub fn draw_top_specular_hairline(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        radius: f32,
+        specular: [u8; 4],
+    ) {
         let inset = radius.min(w * 0.45).max(2.0);
         if w > inset * 2.0 + 2.0 {
-            self.fill_rect(x + inset, y + 0.5, w - inset * 2.0, 1.0, SPECULAR_TOP);
+            self.fill_rect(x + inset, y + 0.5, w - inset * 2.0, 1.0, specular);
         }
     }
 
@@ -336,8 +364,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -371,7 +404,8 @@ impl Canvas {
                 ..PixmapPaint::default()
             };
             let xf = Transform::from_scale(scale_x, scale_y).post_translate(self.s(x), self.s(y));
-            self.pixmap.draw_pixmap(0, 0, icon.as_ref(), &paint, xf, None);
+            self.pixmap
+                .draw_pixmap(0, 0, icon.as_ref(), &paint, xf, None);
         }
     }
 
@@ -450,8 +484,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -467,8 +506,13 @@ impl Canvas {
             let mut paint = Paint::default();
             paint.set_color(theme::rgba(c));
             paint.anti_alias = true;
-            self.pixmap
-                .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -506,19 +550,26 @@ impl Canvas {
 
     // === REUSABLE NATIVE SETUP WIDGETS ===
 
-    pub fn draw_toggle_switch(&mut self, x: f32, y: f32, on: bool, hovered: bool) {
+    pub fn draw_toggle_switch(
+        &mut self,
+        p: &SetupPalette,
+        x: f32,
+        y: f32,
+        on: bool,
+        hovered: bool,
+    ) {
         let w = 36.0;
         let h = 20.0;
         let track_c = if on {
             if hovered {
-                theme::with_alpha(SAGE_JADE, 255)
+                theme::with_alpha(p.sage_jade, 255)
             } else {
-                theme::with_alpha(SAGE_JADE, 224)
+                theme::with_alpha(p.sage_jade, 224)
             }
         } else if hovered {
-            [44, 54, 52, 255]
+            p.bg_toggle_off_hover
         } else {
-            [32, 40, 38, 255]
+            p.bg_toggle_off
         };
 
         self.fill_rounded_rect(x, y, w, h, h * 0.5, track_c);
@@ -530,23 +581,33 @@ impl Canvas {
             h * 0.5,
             1.0,
             if on {
-                theme::with_alpha(SAGE_JADE, 255)
+                theme::with_alpha(p.sage_jade, 255)
             } else {
-                BORDER_SOFT
+                p.border_soft
             },
         );
         let knob_cx = if on { x + w - 10.0 } else { x + 10.0 };
-        self.fill_circle(knob_cx, y + h * 0.5, 7.0, TEXT_PRIMARY);
+        self.fill_circle(knob_cx, y + h * 0.5, 7.0, p.toggle_knob);
     }
 
-    pub fn draw_progress_bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, _phase: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_progress_bar(
+        &mut self,
+        p: &SetupPalette,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        frac: f32,
+        _phase: f32,
+    ) {
         let r = h * 0.5;
-        self.fill_rounded_rect(x, y, w, h, r, [22, 29, 27, 255]);
-        self.stroke_rounded_rect(x, y, w, h, r, 1.0, BORDER_SOFT);
+        self.fill_rounded_rect(x, y, w, h, r, p.bg_track);
+        self.stroke_rounded_rect(x, y, w, h, r, 1.0, p.border_soft);
 
         let fill_w = (w * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { h } else { 0.0 });
         if fill_w > 0.5 {
-            self.fill_rounded_rect_gradient(x, y, fill_w, h, r, SAGE_JADE, MINT_SLATE);
+            self.fill_rounded_rect_gradient(x, y, fill_w, h, r, p.sage_jade, p.mint_slate);
         }
     }
 
