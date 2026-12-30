@@ -6,6 +6,9 @@ impl MinCleanApp {
     pub(super) fn handle_cleaner_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ScanSystemJunk => {
+                if self.cleaner_scanning && !self.cleaner_targets.is_empty() {
+                    return Task::none();
+                }
                 self.cleaner_scanning = true;
                 Task::perform(
                     async {
@@ -107,10 +110,20 @@ impl MinCleanApp {
                                     )
                                     .to_string()
                                 } else {
-                                    t.paths
+                                    let first = t
+                                        .paths
                                         .first()
                                         .cloned()
-                                        .unwrap_or_else(|| t.id.clone())
+                                        .unwrap_or_else(|| t.id.clone());
+                                    if t.paths.len() > 1 {
+                                        format!(
+                                            "{first} (+{} {})",
+                                            t.paths.len() - 1,
+                                            lang.t("thư mục khác", "more folders")
+                                        )
+                                    } else {
+                                        first
+                                    }
                                 };
                                 lines.push(DryRunLine {
                                     label,

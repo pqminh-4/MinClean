@@ -1,5 +1,8 @@
 use crate::app::{Message, MinCleanApp};
-use crate::i18n::{format_bytes, format_count, format_rfc3339_local, Lang};
+use crate::i18n::{
+    format_bytes, format_count, format_rfc3339_local, localize_audit_action, localize_audit_module,
+    localized_safety_rules, Lang,
+};
 use crate::icons;
 use crate::theme::{self, ThemeMode, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use iced::widget::{button, column, container, row, scrollable, space, text, Column};
@@ -8,7 +11,7 @@ use iced::{Alignment, Element, Length};
 pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
     let l = app.lang;
     let p = app.palette();
-    let total_reclaimed: u64 = app.audit_entries.iter().map(|e| e.bytes_reclaimed).sum();
+    let total_reclaimed = app.lifetime_reclaimed_bytes;
 
     let header = row![
         column![
@@ -23,7 +26,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(12.5)
             .color(p.text_secondary),
         ]
-        .spacing(4),
+        .spacing(4)
+        .width(Length::Fill),
         space::horizontal(),
         container(
             text(format!(
@@ -31,9 +35,9 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 env!("CARGO_PKG_VERSION"),
                 app.elevation.username,
                 if app.elevation.is_elevated {
-                    "ADMIN"
+                    l.t("QUẢN TRỊ", "ADMIN")
                 } else {
-                    "STANDARD"
+                    l.t("TIÊU CHUẨN", "STANDARD")
                 }
             ))
             .size(11)
@@ -101,6 +105,17 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .spacing(2)
                     .width(Length::Fill),
                     button(
+                        text(l.t("Hệ thống", "System"))
+                            .size(11.5)
+                            .font(INTER_MEDIUM)
+                    )
+                    .padding([6, 10])
+                    .style(theme::drive_pill_btn(
+                        p,
+                        app.theme_mode == ThemeMode::System
+                    ))
+                    .on_press(Message::SetThemeMode(ThemeMode::System)),
+                    button(
                         row![
                             icons::moon(12.5, p.mint_slate),
                             text(l.t("Tối", "Dark")).size(11.5).font(INTER_MEDIUM),
@@ -108,7 +123,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .spacing(5)
                         .align_y(Alignment::Center)
                     )
-                    .padding([6, 12])
+                    .padding([6, 11])
                     .style(theme::drive_pill_btn(p, app.theme_mode == ThemeMode::Dark))
                     .on_press(Message::SetThemeMode(ThemeMode::Dark)),
                     button(
@@ -119,7 +134,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .spacing(5)
                         .align_y(Alignment::Center)
                     )
-                    .padding([6, 12])
+                    .padding([6, 11])
                     .style(theme::drive_pill_btn(p, app.theme_mode == ThemeMode::Light))
                     .on_press(Message::SetThemeMode(ThemeMode::Light)),
                 ]
@@ -146,10 +161,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .spacing(4)
                     .width(Length::Fill),
                     container(
-                        text("100% Native Rust · 0% WebView")
-                            .size(11)
-                            .font(MONO_MEDIUM)
-                            .color(p.sage_jade)
+                        text(l.t(
+                            "Thuần Rust Native · Không WebView",
+                            "100% Native Rust · 0% WebView"
+                        ))
+                        .size(11)
+                        .font(MONO_MEDIUM)
+                        .color(p.sage_jade)
                     )
                     .padding([4, 10])
                     .style(theme::pill_badge_style(p, p.sage_jade)),
@@ -177,11 +195,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
     // Auto-Update Card (GitHub Releases + Ed25519 + BLAKE3)
     let install_badge = if app.install_kind.is_all_users() {
-        "Native Setup · All Users"
+        l.t("Bộ cài Native · Mọi người dùng", "Native Setup · All Users")
     } else if app.install_kind.is_nsis() {
-        "Native Setup · User"
+        l.t("Bộ cài Native · Người dùng hiện tại", "Native Setup · User")
     } else {
-        "Portable .exe"
+        l.t("Bản Portable (.exe)", "Portable .exe")
     };
     let last_check_str = if app.last_update_check_ts > 0 {
         crate::i18n::format_unix_local(app.last_update_check_ts)
@@ -348,7 +366,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     );
 
-    for rule in minclean_core::cleaner::protected_rules_summary() {
+    for rule in localized_safety_rules(l) {
         safety_col = safety_col.push(
             text(format!("• {rule}"))
                 .size(11)
@@ -450,7 +468,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     button(text(l.t("Xóa", "Delete")).size(11.5).font(INTER_MEDIUM))
                         .padding([5, 10])
                         .style(theme::accent_soft_btn(p, p.muted_coral))
-                        .on_press(Message::DeleteRegBackup(b.path.clone())),
+                        .on_press(Message::RequestDeleteRegBackup(b.path.clone())),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -513,7 +531,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             audit_col = audit_col.push(
                 row![
                     container(
-                        text(entry.module.to_uppercase())
+                        text(localize_audit_module(l, &entry.module))
                             .size(9.5)
                             .font(MONO_MEDIUM)
                             .color(p.sage_jade)
@@ -525,7 +543,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(format!(
                             "{} · {} · {} {}{locked_txt}",
                             format_rfc3339_local(&entry.timestamp),
-                            entry.action,
+                            localize_audit_action(l, &entry.action),
                             entry.items_removed,
                             l.t("mục", "items")
                         ))

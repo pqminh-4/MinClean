@@ -14,13 +14,13 @@ use crate::i18n::Lang;
 use crate::theme::{self, Palette, ThemeMode};
 use iced::event::{self, Event, Status};
 use iced::keyboard::{self, key::Named, Key};
-use iced::widget::{operation, Id};
+use iced::widget::{operation, scrollable, Id};
 use iced::{window, Element, Subscription, Task, Theme};
 use minclean_core::audit::{self, AuditEntry};
 use minclean_core::cleaner::{self, CleanerTargetDto, DevArtifactDto, GlobalDevCacheDto};
 use minclean_core::dedup::{DedupProgress, DedupResultDto};
 use minclean_core::platform::{self, DriveInfo, ElevationStatus};
-use minclean_core::scanner::arena::FileArena;
+use minclean_core::scanner::arena::{ExtensionStat, FileArena};
 use minclean_core::scanner::ScanProgress;
 use minclean_core::settings::{self, AppSettings};
 use minclean_core::uninstaller::{self, InstalledAppDto, LeftoverScanReport, RegBackupInfo};
@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 pub struct MinCleanApp {
     pub lang: Lang,
     pub theme_mode: ThemeMode,
+    pub system_light: bool,
+    pub window_maximized: bool,
     pub active_tab: NavTab,
     pub elevation: ElevationStatus,
     pub drives: Vec<DriveInfo>,
@@ -62,6 +64,9 @@ pub struct MinCleanApp {
     pub analyzer_filter: String,
     pub analyzer_selected: HashSet<u32>,
     pub analyzer_permanent: bool,
+    pub cached_largest_files: Vec<u32>,
+    pub cached_folders_order: Vec<(usize, u32, u64)>,
+    pub cached_extension_stats: Vec<ExtensionStat>,
     pub scanning: bool,
     pub scan_gen: u64,
     pub scan_target: Option<String>,
@@ -82,6 +87,8 @@ pub struct MinCleanApp {
     pub dev_roots: Vec<String>,
     pub dev_artifacts: Vec<DevArtifactDto>,
     pub dev_global_caches: Vec<GlobalDevCacheDto>,
+    pub dev_global_caches_loaded: bool,
+    pub dev_global_caches_loading: bool,
     pub dev_selected: HashSet<String>,
     pub dev_stale_days: u64,
     pub dev_permanent: bool,
@@ -107,14 +114,18 @@ pub struct MinCleanApp {
     pub uninst_loading: bool,
     pub uninst_busy_id: Option<String>,
     pub uninst_pending_leftover_app: Option<InstalledAppDto>,
+    pub uninst_leftover_scanning: bool,
+    pub uninst_batch_selected: HashSet<String>,
+    pub uninst_batch_queue: Vec<InstalledAppDto>,
     pub uninst_search: String,
     pub uninst_sort: UninstSort,
     pub uninst_filter: UninstFilter,
     pub leftover_report: Option<LeftoverScanReport>,
     pub leftover_selected: HashSet<String>,
 
-    // Settings & Audit (preserve extended AppSettings fields without clobbering)
+    // Settings & Audit
     pub custom_exclusions: Vec<String>,
+    pub lifetime_reclaimed_bytes: u64,
     pub audit_entries: Vec<AuditEntry>,
     pub audit_limit: usize,
     pub reg_backups: Vec<RegBackupInfo>,
@@ -142,13 +153,16 @@ pub struct MinCleanApp {
 
 impl MinCleanApp {
     pub fn palette(&self) -> Palette {
-        self.theme_mode.palette()
+        self.theme_mode.palette_with_system(self.system_light)
     }
 
     pub fn boot() -> (Self, Task<Message>) {
         let elevation = platform::get_elevation_status();
+        let system_light = platform::detect_windows_light_theme();
         let saved = settings::load_settings();
         let audit_entries = audit::read_audit_history();
+        let audit_sum: u64 = audit_entries.iter().map(|e| e.bytes_reclaimed).sum();
+        let lifetime_reclaimed_bytes = saved.lifetime_reclaimed_bytes.max(audit_sum);
         let reg_backups = uninstaller::list_reg_backups();
         let install_kind = updater::detect_install_kind();
         let now_ts = unix_now_secs();
@@ -164,6 +178,8 @@ impl MinCleanApp {
         let mut app = Self {
             lang: Lang::from_code(&saved.lang),
             theme_mode,
+            system_light,
+            window_maximized: false,
             active_tab,
             elevation,
             drives: Vec::new(),
@@ -195,6 +211,9 @@ impl MinCleanApp {
             analyzer_filter: String::new(),
             analyzer_selected: HashSet::new(),
             analyzer_permanent: false,
+            cached_largest_files: Vec::new(),
+            cached_folders_order: Vec::new(),
+            cached_extension_stats: Vec::new(),
             scanning: false,
             scan_gen: 0,
             scan_target: None,
@@ -213,6 +232,8 @@ impl MinCleanApp {
             dev_roots: saved.dev_roots,
             dev_artifacts: Vec::new(),
             dev_global_caches: Vec::new(),
+            dev_global_caches_loaded: false,
+            dev_global_caches_loading: false,
             dev_selected: HashSet::new(),
             dev_stale_days: 0,
             dev_permanent: saved.dev_permanent,
@@ -236,6 +257,9 @@ impl MinCleanApp {
             uninst_loading: false,
             uninst_busy_id: None,
             uninst_pending_leftover_app: None,
+            uninst_leftover_scanning: false,
+            uninst_batch_selected: HashSet::new(),
+            uninst_batch_queue: Vec::new(),
             uninst_search: String::new(),
             uninst_sort: UninstSort::Size,
             uninst_filter: UninstFilter::All,
@@ -243,6 +267,7 @@ impl MinCleanApp {
             leftover_selected: HashSet::new(),
 
             custom_exclusions: saved.custom_exclusions,
+            lifetime_reclaimed_bytes,
             audit_entries,
             audit_limit: 40,
             reg_backups,
@@ -277,14 +302,6 @@ impl MinCleanApp {
             },
             Message::SystemJunkLoaded,
         );
-        let global_dev_task = Task::perform(
-            async {
-                tokio::task::spawn_blocking(cleaner::scan_global_dev_caches)
-                    .await
-                    .unwrap_or_default()
-            },
-            Message::DevGlobalCachesLoaded,
-        );
         let cleanup_old_task = Task::perform(
             async {
                 let _ = tokio::task::spawn_blocking(updater::cleanup_stale_update_artifacts).await;
@@ -292,13 +309,7 @@ impl MinCleanApp {
             |_| Message::ApplyWin11Chrome(None),
         );
 
-        let mut boot_tasks = vec![
-            chrome_task,
-            drives_task,
-            quick_junk_task,
-            global_dev_task,
-            cleanup_old_task,
-        ];
+        let mut boot_tasks = vec![chrome_task, drives_task, quick_junk_task, cleanup_old_task];
         if should_auto_check && qa_capture_path.is_none() {
             boot_tasks.push(app.update(Message::CheckForUpdates(false)));
         }
@@ -317,7 +328,7 @@ impl MinCleanApp {
         (app, Task::batch(boot_tasks))
     }
 
-    pub(super) fn persist_settings(&self) {
+    pub(super) fn persist_settings(&mut self) {
         // Never overwrite user's persisted theme when running automated --qa-capture overrides.
         if self.qa_capture_path.is_some() {
             return;
@@ -340,12 +351,26 @@ impl MinCleanApp {
             last_update_check_ts: self.last_update_check_ts,
             skipped_version: self.skipped_version.clone(),
             theme_mode: self.theme_mode.as_setting().to_string(),
+            lifetime_reclaimed_bytes: self.lifetime_reclaimed_bytes,
             blur_mode: self.blur_mode.clone(),
             backdrop_frost_pct: self.backdrop_frost_pct,
             menu_expanded_frost_pct: self.menu_expanded_frost_pct,
             dock_pinned: self.dock_pinned,
         };
-        let _ = settings::save_settings(&s);
+        if let Err(e) = settings::save_settings(&s) {
+            self.toast_seq = self.toast_seq.saturating_add(1);
+            self.toast = Some(Toast {
+                seq: self.toast_seq,
+                is_error: false,
+                is_warning: true,
+                message: format!(
+                    "{}: {}",
+                    self.lang
+                        .t("Không thể lưu cài đặt", "Could not save settings"),
+                    crate::i18n::localize_core_error(self.lang, &e)
+                ),
+            });
+        }
     }
 
     pub fn title(&self) -> String {
@@ -353,7 +378,7 @@ impl MinCleanApp {
     }
 
     pub fn theme(&self) -> Theme {
-        theme::studio_theme(self.theme_mode)
+        theme::studio_theme(self.theme_mode, self.system_light)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -363,7 +388,13 @@ impl MinCleanApp {
             event::listen_with(handle_global_key_event)
         };
 
-        let mut subs = vec![key_sub];
+        let mut subs = vec![
+            key_sub,
+            window::close_requests().map(Message::WindowCloseRequested),
+        ];
+        if self.qa_capture_path.is_none() {
+            subs.push(crate::ipc::ipc_subscription().map(Message::IpcHandoff));
+        }
         if self.scanning || self.dedup_scanning || self.update_downloading {
             subs.push(iced::time::every(Duration::from_millis(65)).map(|_| Message::TickProgress));
         }
@@ -383,13 +414,19 @@ impl MinCleanApp {
         is_warning: bool,
         msg: impl Into<String>,
     ) -> Task<Message> {
+        let raw = msg.into();
+        let message = if is_error || is_warning {
+            crate::i18n::localize_core_error(self.lang, &raw)
+        } else {
+            raw
+        };
         self.toast_seq = self.toast_seq.saturating_add(1);
         let seq = self.toast_seq;
         self.toast = Some(Toast {
             seq,
             is_error,
             is_warning,
-            message: msg.into(),
+            message,
         });
         let timeout_secs = if is_error { 7 } else { 5 };
         Task::perform(
@@ -420,7 +457,7 @@ impl MinCleanApp {
                 if let Some(prev) = self.last_title_click {
                     if now.duration_since(prev) <= Duration::from_millis(320) {
                         self.last_title_click = None;
-                        return window::latest().and_then(window::toggle_maximize);
+                        return self.update(Message::ToggleMaximizeWindow);
                     }
                 }
                 self.last_title_click = Some(now);
@@ -430,19 +467,101 @@ impl MinCleanApp {
                 window::latest().and_then(move |id| window::drag_resize(id, dir))
             }
             Message::MinimizeWindow => window::latest().and_then(|id| window::minimize(id, true)),
-            Message::ToggleMaximizeWindow => window::latest().and_then(window::toggle_maximize),
+            Message::ToggleMaximizeWindow => window::latest().and_then(|id| {
+                Task::batch([
+                    window::toggle_maximize(id),
+                    window::is_maximized(id).map(Message::WindowMaximizedKnown),
+                ])
+            }),
+            Message::WindowMaximizedKnown(maxed) => {
+                self.window_maximized = maxed;
+                Task::none()
+            }
             Message::CloseWindow => {
-                self.persist_settings();
+                self.cancel_all_workers_and_persist();
                 window::latest().and_then(window::close)
             }
+            Message::WindowCloseRequested(id) => {
+                self.cancel_all_workers_and_persist();
+                window::close(id)
+            }
             Message::ApplyWin11Chrome(Some(id)) => {
-                let is_dark = self.theme_mode.is_dark();
-                window::run(id, move |win| {
-                    chrome::apply_windows11_dwm_chrome(win, is_dark);
-                })
-                .discard()
+                let is_dark = self.theme_mode.is_dark_with_system(self.system_light);
+                Task::batch([
+                    window::run(id, move |win| {
+                        chrome::apply_windows11_dwm_chrome(win, is_dark);
+                    })
+                    .discard(),
+                    window::is_maximized(id).map(Message::WindowMaximizedKnown),
+                ])
             }
             Message::ApplyWin11Chrome(None) => Task::none(),
+            Message::FileDropped(path) => {
+                let target_dir = if path.is_file() {
+                    path.parent().map(PathBuf::from).unwrap_or(path)
+                } else {
+                    path
+                };
+                let path_str = target_dir.to_string_lossy().into_owned();
+                match self.active_tab {
+                    NavTab::Dev => {
+                        if !self
+                            .dev_roots
+                            .iter()
+                            .any(|x| x.to_lowercase() == path_str.to_lowercase())
+                        {
+                            self.dev_roots.push(path_str.clone());
+                            self.persist_settings();
+                        }
+                        self.push_toast(
+                            false,
+                            false,
+                            format!(
+                                "{}: {path_str}",
+                                self.lang.t("Đã thêm thư mục dự án", "Added project folder")
+                            ),
+                        )
+                    }
+                    NavTab::Dedup => {
+                        if !self
+                            .dedup_roots
+                            .iter()
+                            .any(|x| x.to_lowercase() == path_str.to_lowercase())
+                        {
+                            self.dedup_roots.push(path_str.clone());
+                            self.persist_settings();
+                        }
+                        self.push_toast(
+                            false,
+                            false,
+                            format!(
+                                "{}: {path_str}",
+                                self.lang
+                                    .t("Đã thêm thư mục quét trùng", "Added dedup folder")
+                            ),
+                        )
+                    }
+                    _ => self.update(Message::StartScan(path_str)),
+                }
+            }
+            Message::IpcHandoff(opt_scan) => {
+                let focus_task = window::latest().and_then(|id| {
+                    Task::batch([window::minimize(id, false), window::gain_focus(id)])
+                });
+                if let Some(raw_path) = opt_scan {
+                    if let Some(clean) = normalize_cli_scan_path(&raw_path) {
+                        return Task::batch([focus_task, self.update(Message::StartScan(clean))]);
+                    }
+                }
+                focus_task
+            }
+            Message::KeyTab(reverse) => {
+                if reverse {
+                    operation::focus_previous()
+                } else {
+                    operation::focus_next()
+                }
+            }
             Message::KeyEscape => self.handle_key_escape(),
             Message::KeyZoomOut => {
                 if self.active_tab == NavTab::Analyzer
@@ -493,10 +612,22 @@ impl MinCleanApp {
                 if count > 0 {
                     let next = (self.palette_selected as i32 + delta).rem_euclid(count as i32);
                     self.palette_selected = next as usize;
+                    let rel_y = if count > 1 {
+                        self.palette_selected as f32 / (count - 1) as f32
+                    } else {
+                        0.0
+                    };
+                    return operation::snap_to(
+                        Id::new(PALETTE_SCROLL_ID),
+                        scrollable::RelativeOffset { x: 0.0, y: rel_y },
+                    );
                 }
                 Task::none()
             }
             Message::PaletteConfirmSelected => {
+                if !self.palette_open {
+                    return Task::none();
+                }
                 let cmds = self.filtered_palette_commands();
                 if let Some(cmd) = cmds.get(self.palette_selected).cloned() {
                     return self.update(Message::ExecutePaletteAction(cmd.action));
@@ -534,12 +665,14 @@ impl MinCleanApp {
                 Task::none()
             }
             Message::SetThemeMode(mode) => {
+                self.system_light = platform::detect_windows_light_theme();
                 self.theme_mode = mode;
                 self.persist_settings();
                 window::latest().map(Message::ApplyWin11Chrome)
             }
             Message::ToggleThemeMode => {
-                self.theme_mode = self.theme_mode.toggle();
+                self.system_light = platform::detect_windows_light_theme();
+                self.theme_mode = self.theme_mode.toggle_with_system(self.system_light);
                 self.persist_settings();
                 window::latest().map(Message::ApplyWin11Chrome)
             }
@@ -664,7 +797,9 @@ impl MinCleanApp {
             | Message::OpenNodeContext(_)
             | Message::CloseNodeContext
             | Message::RequestDeleteNode(_, _)
-            | Message::JumpQuickClean) => self.handle_analyzer_message(msg),
+            | Message::JumpQuickClean
+            | Message::ExportAnalyzerReport(_)
+            | Message::ExportAnalyzerDone(_)) => self.handle_analyzer_message(msg),
 
             // === CLEANER ===
             msg @ (Message::ScanSystemJunk
@@ -685,6 +820,7 @@ impl MinCleanApp {
             | Message::RemoveDevRoot(_)
             | Message::ScanDevProjects(_)
             | Message::DevProjectsLoaded(_)
+            | Message::RefreshGlobalDevCaches
             | Message::DevGlobalCachesLoaded(_)
             | Message::SetDevStaleDays(_)
             | Message::ToggleDevPermanent
@@ -713,8 +849,13 @@ impl MinCleanApp {
             | Message::UninstSearchChanged(_)
             | Message::SetUninstSort(_)
             | Message::SetUninstFilter(_)
+            | Message::RequestUninstallApp(_, _)
             | Message::LaunchAppUninstall(_, _)
             | Message::UninstallExited(_, _)
+            | Message::ToggleUninstBatchSelect(_)
+            | Message::ClearUninstBatchSelect
+            | Message::RequestBatchUninstall
+            | Message::ForceUninstallApp(_)
             | Message::ScanAppLeftovers(_, _)
             | Message::LeftoversLoaded(_)
             | Message::ToggleLeftoverSelect(_)
@@ -739,6 +880,10 @@ impl MinCleanApp {
                 if let Err(e) = uninstaller::open_reg_backup_for_restore(&p) {
                     return self.push_toast(true, false, e);
                 }
+                Task::none()
+            }
+            Message::RequestDeleteRegBackup(p) => {
+                self.pending_confirm = Some(PendingConfirm::DeleteRegBackup { path: p });
                 Task::none()
             }
             Message::DeleteRegBackup(p) => match uninstaller::delete_reg_backup(&p) {
@@ -778,10 +923,11 @@ impl MinCleanApp {
                 Message::ExclusionFolderPicked,
             ),
             Message::ExclusionFolderPicked(Some(dir)) => {
+                let dir_low = dir.to_lowercase();
                 if !self
                     .custom_exclusions
                     .iter()
-                    .any(|x| x.eq_ignore_ascii_case(&dir))
+                    .any(|x| x.to_lowercase() == dir_low)
                 {
                     self.custom_exclusions.push(dir);
                     self.persist_settings();
@@ -790,8 +936,9 @@ impl MinCleanApp {
             }
             Message::ExclusionFolderPicked(None) => Task::none(),
             Message::RemoveExclusionFolder(dir) => {
+                let dir_low = dir.to_lowercase();
                 self.custom_exclusions
-                    .retain(|x| !x.eq_ignore_ascii_case(&dir));
+                    .retain(|x| x.to_lowercase() != dir_low);
                 self.persist_settings();
                 Task::none()
             }
@@ -835,6 +982,16 @@ impl MinCleanApp {
 
     pub fn view(&self) -> Element<'_, Message> {
         self.render_shell()
+    }
+
+    fn cancel_all_workers_and_persist(&mut self) {
+        self.scan_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.dedup_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.update_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.persist_settings();
     }
 
     fn handle_key_escape(&mut self) -> Task<Message> {
@@ -892,7 +1049,7 @@ impl MinCleanApp {
     }
 }
 
-fn handle_palette_key_event(ev: Event, _status: Status, _win_id: window::Id) -> Option<Message> {
+fn handle_palette_key_event(ev: Event, status: Status, _win_id: window::Id) -> Option<Message> {
     if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = ev {
         if matches!(key, Key::Named(Named::Escape)) {
             return Some(Message::KeyEscape);
@@ -910,7 +1067,8 @@ fn handle_palette_key_event(ev: Event, _status: Status, _win_id: window::Id) -> 
         if matches!(key, Key::Named(Named::ArrowUp)) {
             return Some(Message::PaletteMoveSelection(-1));
         }
-        if matches!(key, Key::Named(Named::Enter)) {
+        // Only handle Enter when text_input's own `.on_submit` did not already capture it!
+        if status == Status::Ignored && matches!(key, Key::Named(Named::Enter)) {
             return Some(Message::PaletteConfirmSelected);
         }
     }
@@ -918,9 +1076,15 @@ fn handle_palette_key_event(ev: Event, _status: Status, _win_id: window::Id) -> 
 }
 
 fn handle_global_key_event(ev: Event, status: Status, _win_id: window::Id) -> Option<Message> {
+    if let Event::Window(window::Event::FileDropped(path)) = ev {
+        return Some(Message::FileDropped(path));
+    }
     if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = ev {
         if matches!(key, Key::Named(Named::Escape)) {
             return Some(Message::KeyEscape);
+        }
+        if matches!(key, Key::Named(Named::Tab)) {
+            return Some(Message::KeyTab(modifiers.shift()));
         }
         if modifiers.command() {
             if let Key::Character(ref ch) = key {
@@ -1050,6 +1214,7 @@ mod tests {
 
     #[test]
     fn theme_mode_roundtrips_and_handles_legacy_values() {
+        assert_eq!(ThemeMode::from_setting("system"), ThemeMode::System);
         assert_eq!(ThemeMode::from_setting("dark"), ThemeMode::Dark);
         assert_eq!(ThemeMode::from_setting("light"), ThemeMode::Light);
         assert_eq!(
@@ -1057,7 +1222,42 @@ mod tests {
             ThemeMode::Light
         );
         assert_eq!(ThemeMode::from_setting("vision_glass"), ThemeMode::Dark);
-        assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Dark.toggle_with_system(false), ThemeMode::Light);
+        assert_eq!(ThemeMode::System.toggle_with_system(true), ThemeMode::Dark);
         assert_eq!(ThemeMode::Light.as_setting(), "light");
+    }
+
+    #[test]
+    fn palette_confirm_is_guarded_when_closed_and_failed_uninstall_never_triggers_leftovers() {
+        let (mut app, _) = MinCleanApp::boot();
+        app.qa_capture_path = Some(PathBuf::from("test_no_persist.png"));
+        // Guard against double-Enter execution once palette is closed
+        app.palette_open = false;
+        let orig_lang = app.lang;
+        let _ = app.update(Message::PaletteConfirmSelected);
+        assert_eq!(app.lang, orig_lang);
+
+        // Failed uninstaller exit code (e.g. MSI 1603) MUST NEVER set pending leftover scan!
+        let sample = InstalledAppDto {
+            id: "test_app".into(),
+            hive: "HKCU".into(),
+            registry_path: String::new(),
+            display_name: "Test App".into(),
+            publisher: "Acme".into(),
+            version: "1.0".into(),
+            install_date: String::new(),
+            install_location: r"C:\NonExistent\TestApp".into(),
+            display_icon_raw: String::new(),
+            uninstall_string: String::new(),
+            quiet_uninstall_string: String::new(),
+            estimated_size_bytes: 1024,
+            is_msi: true,
+            is_store_app: false,
+            package_full_name: String::new(),
+            icon: None,
+        };
+        let _ = app.update(Message::UninstallExited(sample, Ok(1603)));
+        assert!(app.uninst_pending_leftover_app.is_none());
+        assert!(app.toast.as_ref().is_some_and(|t| t.is_error));
     }
 }

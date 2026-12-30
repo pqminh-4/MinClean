@@ -574,12 +574,16 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             }
         } else if let (Some(free), Some(total)) = (self.drive_free_bytes, self.drive_total_bytes) {
             if self.root_id == 0 {
-                format!(
-                    "{} {} / {}",
-                    format_bytes(free),
-                    self.lang.t("trống", "free"),
-                    format_bytes(total)
-                )
+                if hub_r < 85.0 {
+                    format!("{} / {}", format_bytes(free), format_bytes(total))
+                } else {
+                    format!(
+                        "{} {} / {}",
+                        format_bytes(free),
+                        self.lang.t("trống", "free"),
+                        format_bytes(total)
+                    )
+                }
             } else {
                 format!(
                     "{} {}",
@@ -601,11 +605,12 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             p.text_secondary
         };
 
+        let sub_size = if hub_r < 85.0 { 9.5 } else { 11.0 };
         overlay.fill_text(Text {
             content: title_str,
             position: Point::new(center.x, center.y - 24.0),
             color: name_color,
-            size: iced::Pixels(13.0),
+            size: iced::Pixels(if hub_r < 85.0 { 11.5 } else { 13.0 }),
             font: INTER_MEDIUM,
             align_x: iced::widget::text::Alignment::Center,
             align_y: Alignment::Center.into(),
@@ -616,7 +621,7 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
             content: format_bytes(bytes),
             position: Point::new(center.x, center.y + 1.0),
             color: p.text_primary,
-            size: iced::Pixels((hub_r * 0.29).clamp(18.0, 30.0)),
+            size: iced::Pixels((hub_r * 0.28).clamp(16.0, 30.0)),
             font: INTER_BOLD,
             align_x: iced::widget::text::Alignment::Center,
             align_y: Alignment::Center.into(),
@@ -625,9 +630,9 @@ impl canvas::Program<SunburstEvent> for StudioSunburst {
 
         overlay.fill_text(Text {
             content: subtitle,
-            position: Point::new(center.x, center.y + 26.0),
+            position: Point::new(center.x, center.y + 25.0),
             color: p.text_muted,
-            size: iced::Pixels(11.0),
+            size: iced::Pixels(sub_size),
             font: MONO_MEDIUM,
             align_x: iced::widget::text::Alignment::Center,
             align_y: Alignment::Center.into(),

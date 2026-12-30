@@ -2,6 +2,24 @@
 
 All notable changes to **MinClean** are documented in this file.
 
+## [0.8.0] — Pre-Release Security Audit Remediation, WCAG 2.1 AA, Performance & Power Features
+
+### Security & Critical Fixes (P0)
+- **Live GitHub Releases OTA Fixed**: Allowed standard URL query parameters (`&`, `=`, `%`, `+`) in `validate_download_url` path/query strings while keeping strict authority/host/HTTPS enforcement, fixing 100% failure on GitHub Releases CDN `302` SAS redirects (`release-assets.githubusercontent.com`), verified with an end-to-end 302 redirect mock test.
+- **Deep Uninstaller Safety Guard**: Checked `is_uninstall_success_code(code)` on exit and verified the application actually disappeared from `installed_apps` before running post-uninstall leftover scans with `just_uninstalled = true`, preventing auto-selecting live `InstallLocation` folders when native uninstallers fail or exit asynchronously.
+- **Command Injection Eliminated**: Avoided passing unescaped `;` to `wt.exe -d` in `open_in_terminal` (falls back safely to PowerShell `-LiteralPath`), and eliminated `cmd.exe /C` path string interpolation in `minclean-setup` self-deletion by passing `%TEMP%` paths strictly via environment variables (`MINCLEAN_SELF_DEL` / `MINCLEAN_WAIT_PID`).
+
+### Core Engine, Safety Kernel & Performance (P1)
+- **Safety Kernel Enhancements**: Blocked UNC share roots (`\\server\share`), exempted harmless template files (`.env.example`/`.env.sample`/`.env.test`), separated `DeleteSafetyPolicy::VerifiedCacheOrArtifact` so `Cargo Git Checkouts` and `node_modules`/`.venv` clean cleanly without double tree-walks, cleared `FILE_ATTRIBUTE_READONLY` on subdirectories (fixing `GOMODCACHE` cleanup) with sample error reporting, and made `%TEMP%` 24-hour age filtering recursive via `symlink_metadata`.
+- **Throughput & Footprint**: Cached `FileArena` `LargestFiles`, `Folders`, and `FileTypes` lists outside `view()`; lazy-loaded Global Package Caches instead of scanning on boot; eliminated ~2× `CreateFileW`/`GetFinalPathNameByHandleW` per file in Dedup Stage 1 via `ShallowGuardContext`; switched NTFS `$MFT` parsing to streaming base-record indexing (~50% lower peak RAM); shared a single 750ms deadline across offline network drives.
+- **Vietnamese Unicode & Hardlink Edge Cases**: Switched 10 path/search comparisons from ASCII-only to full Unicode `.to_lowercase()`; fixed `merge_duplicate_via_hardlink` for Read-Only files and >220-character filenames; split User CrashDumps from Admin `Minidump`/`WER` and locked Admin-required cleaner items for Standard Users while displaying measured sizes.
+- **Pure-Rust Installer & Uninstaller (`minclean-setup`)**: Matched `Uninstall.exe` to its own install directory before HKCU fallback; blocked `WM_CLOSE` (`Alt+F4`) while installing/removing; wired the `Launch MinClean after install` toggle; fixed 3-layer temp uninstaller self-deletion (0 leftover bytes in `%TEMP%`); checked UAC + awaited worker exit code in `Uninstall.exe /S`; cleaned opposite-scope installs when switching `Just Me` ↔ `All Users`; moved running-app shutdown off the UI thread; added `Tab`/`Space` keyboard focus ring.
+
+### UX/UI Polish, Accessibility & New Features (P2–P3)
+- **WCAG 2.1 AA Compliance**: Tuned Dark & Light palettes across `minclean-native`, `minclean-setup` (fixing dark text on light-mode red buttons), and `Treemap` tile contrast with automated WCAG 2.1 contrast tests (`>= 4.5:1`).
+- **HiDPI, Controls & Localization**: Lowered default/min window size to `1180×700` / `920×580`, added `Length::Fill` to all 5 tab headers, adapted Sunburst hub subtitle width, disabled resize handles while maximized, fixed double-Enter execution & 18-item clipping in Command Palette (`Ctrl+K`), added `ThemeMode::System`, drag-and-drop folder scanning (`FileDropped`), `Tab`/`Shift+Tab` focus traversal, graceful `window::close_requests()` worker cancellation, confirmation modals for Quiet/Store Uninstall & `.reg` deletion, persistent `lifetime_reclaimed_bytes`, and full VI/EN localization (including core error translation).
+- **New Power Features (`v0.8.0`)**: Disk Analyzer **File Types (Extensions)** breakdown tab, **CSV/JSON subtree export** (UTF-8 BOM + CSV formula escaping), Deep Uninstaller **Batch Uninstall** & **Force Remove** for orphaned entries, **Single-Instance IPC handoff** via Win32 Named Pipe, end-to-end integration tests & ACL hardening for `minclean-release`, and opt-in **SignPath OSS Authenticode** signing in `.github/workflows/release.yml`.
+
 ## [0.7.0] — Calm Disk Telemetry Studio (Sequoia Craft), Warm Porcelain Light Mode & Deep Safety Audit
 
 ### Added

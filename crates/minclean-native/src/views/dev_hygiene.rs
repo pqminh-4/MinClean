@@ -14,13 +14,15 @@ use std::collections::BTreeSet;
 fn recommended_cli_for_cache(c: &GlobalDevCacheDto) -> Option<String> {
     match c.id.as_str() {
         "cache_pnpm" | "info_pnpm" => Some("pnpm store prune".to_string()),
-        "info_ollama" => Some("ollama list && ollama rm <model>".to_string()),
-        "info_docker_wsl" => Some("docker system prune -af".to_string()),
+        "info_ollama" => Some("ollama list; ollama rm <model>".to_string()),
+        "info_docker_wsl" => Some("docker system prune".to_string()),
         "cache_huggingface" => Some("hf cache scan".to_string()),
         "cache_npm" => Some("npm cache clean --force".to_string()),
         "cache_yarn" => Some("yarn cache clean".to_string()),
         "cache_bun" => Some("bun pm cache rm".to_string()),
-        "cache_cargo" => Some("cargo cache -a".to_string()),
+        "cache_cargo_reg" | "cache_cargo_src" | "cache_cargo_git" => {
+            Some("cargo clean".to_string())
+        }
         "cache_pip" => Some("pip cache purge".to_string()),
         "cache_uv" => Some("uv cache clean".to_string()),
         "cache_nuget" => Some("dotnet nuget locals all --clear".to_string()),
@@ -92,7 +94,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(12.5)
             .color(p.text_secondary),
         ]
-        .spacing(4),
+        .spacing(4)
+        .width(Length::Fill),
         space::horizontal(),
         action_row,
     ]
@@ -182,9 +185,13 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         ))
         .on_press(Message::SetDevSubTab(DevSubTab::Projects)),
         button(
-            text(format!("Global Package Caches ({})", filtered_caches.len()))
-                .size(12)
-                .font(INTER_MEDIUM)
+            text(format!(
+                "{} ({})",
+                l.t("Bộ đệm gói toàn cục", "Global Package Caches"),
+                filtered_caches.len()
+            ))
+            .size(12)
+            .font(INTER_MEDIUM)
         )
         .padding([7, 14])
         .style(theme::drive_pill_btn(
@@ -513,16 +520,43 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             }
         }
         DevSubTab::GlobalCaches => {
-            if filtered_caches.is_empty() {
+            if app.dev_global_caches_loading && filtered_caches.is_empty() {
+                container(
+                    column![
+                        icons::refresh(38.0, p.sage_jade),
+                        text(l.t(
+                            "Đang quét các bộ đệm gói toàn cục (Cargo, npm, NuGet, Gradle, Go, Docker...)...",
+                            "Scanning global package caches (Cargo, npm, NuGet, Gradle, Go, Docker...)..."
+                        ))
+                        .size(13)
+                        .color(p.text_secondary),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
+            } else if filtered_caches.is_empty() {
                 container(
                     column![
                         icons::check(38.0, p.mint_slate),
                         text(l.t(
-                            "Không phát hiện Global Package Cache phù hợp.",
+                            "Không phát hiện bộ đệm gói toàn cục phù hợp.",
                             "No matching global package caches detected."
                         ))
                         .size(13)
                         .color(p.text_secondary),
+                        button(
+                            text(l.t("Quét lại Global Caches", "Rescan Global Caches"))
+                                .size(12)
+                                .font(INTER_MEDIUM)
+                        )
+                        .padding([7, 14])
+                        .style(theme::ghost_pill_btn(p))
+                        .on_press(Message::RefreshGlobalDevCaches),
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center),
@@ -631,7 +665,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             button(
                                 row![
                                     icons::copy(12.5, p.sage_jade),
-                                    text("Copy CLI").size(11).font(MONO_MEDIUM),
+                                    text(l.t("Chép CLI", "Copy CLI")).size(11).font(MONO_MEDIUM),
                                 ]
                                 .spacing(5)
                                 .align_y(Alignment::Center),

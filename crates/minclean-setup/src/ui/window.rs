@@ -30,16 +30,18 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, GWLP_USERDATA, HTCAPTION, IDC_ARROW, IDC_HAND, MSG, SWP_NOZORDER,
-    SW_MINIMIZE, SW_SHOW, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    SetWindowTextW, ShowWindow, TranslateMessage, GWLP_USERDATA, HTCAPTION, IDC_ARROW, IDC_HAND,
+    MSG, SWP_NOZORDER, SW_MINIMIZE, SW_SHOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
+    WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU,
 };
 
 const WM_WORKER_EVENT: u32 = WM_APP + 10;
@@ -57,7 +59,7 @@ enum WorkerEvent {
 
 enum WindowMode {
     Installer {
-        state: InstallerState,
+        state: Box<InstallerState>,
         hits: Vec<(UiRect, InstallerHit)>,
         trailer: SfxTrailer,
         self_exe: PathBuf,
@@ -87,9 +89,6 @@ enum WindowCommand {
         scope: InstallScope,
         purge_data: bool,
         lang: Lang,
-    },
-    CloseRunningAndInstall {
-        target_exe: PathBuf,
     },
     LaunchAppAndClose {
         install_dir: PathBuf,
@@ -255,11 +254,11 @@ impl WindowCtx {
             return WindowCommand::None;
         }
 
-        self.spawn_install_thread_unchecked();
+        self.spawn_install_thread_unchecked(false);
         WindowCommand::None
     }
 
-    fn spawn_install_thread_unchecked(&mut self) {
+    fn spawn_install_thread_unchecked(&mut self, close_running_first: bool) {
         let WindowMode::Installer {
             state,
             trailer,
@@ -270,8 +269,13 @@ impl WindowCtx {
             return;
         };
 
+        state.auto_launched = false;
         state.screen = InstallerScreen::Installing {
-            stage: InstallStage::Extracting,
+            stage: if close_running_first {
+                InstallStage::ClosingRunning
+            } else {
+                InstallStage::Extracting
+            },
             progress: 0.03,
         };
         let opts = state.opts.clone();
@@ -283,6 +287,26 @@ impl WindowCtx {
         self.redraw();
 
         thread::spawn(move || {
+            if close_running_first {
+                let target_exe = opts.install_dir.join("MinClean.exe");
+                if !win32_ops::close_running_minclean(&target_exe) {
+                    let msg = opts
+                        .lang
+                        .t(
+                            "Không thể tự đóng MinClean.exe đang chạy (ứng dụng có thể đang chạy bằng quyền Administrator). Hãy đóng MinClean thủ công rồi thử lại.",
+                            "Could not close running MinClean.exe (it may be running as Administrator). Please close MinClean manually and retry.",
+                        )
+                        .to_string();
+                    if let Ok(mut q) = events.lock() {
+                        q.push(WorkerEvent::InstallFailed(msg));
+                    }
+                    unsafe {
+                        let _ = PostMessageW(hwnd_raw as HWND, WM_WORKER_EVENT, 0, 0);
+                    }
+                    return;
+                }
+            }
+
             let res = win32_ops::execute_install(&self_exe_c, &trailer_c, &opts, false, |upd| {
                 if let Ok(mut q) = events.lock() {
                     q.push(WorkerEvent::InstallProgress(upd));
@@ -394,6 +418,10 @@ impl WindowCtx {
                     };
                 }
                 (WindowMode::Installer { state, .. }, WorkerEvent::InstallDone) => {
+                    if state.opts.launch_after {
+                        state.auto_launched =
+                            win32_ops::launch_installed_app(&state.opts.install_dir).is_ok();
+                    }
                     state.screen = InstallerScreen::Done;
                 }
                 (WindowMode::Installer { state, .. }, WorkerEvent::InstallFailed(e)) => {
@@ -451,185 +479,251 @@ impl WindowCtx {
         }
     }
 
-    fn handle_click(&mut self, px: f32, py: f32) -> WindowCommand {
-        let lx = px / self.scale;
-        let ly = py / self.scale;
-
-        enum Action {
-            None,
-            Drag,
-            Minimize,
-            Close,
-            StartInstall,
-            CloseRunningAndInstall,
-            BrowseFolder,
-            LaunchApp,
-            StartUninstall,
+    fn sync_window_title(&self) {
+        let title = match &self.mode {
+            WindowMode::Installer { state, .. } => match state.opts.lang {
+                Lang::Vi => format!("Cài đặt MinClean v{}", state.version),
+                Lang::En => format!("MinClean v{} Setup", state.version),
+            },
+            WindowMode::Uninstaller { state, .. } => state
+                .lang
+                .t("Gỡ cài đặt MinClean", "Uninstall MinClean")
+                .to_string(),
+        };
+        let title_w = win32_ops::wide_null(&title);
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, title_w.as_ptr());
         }
+    }
 
-        let mut action = Action::None;
+    fn activate_installer_hit(&mut self, hit: InstallerHit) -> WindowCommand {
         let mut needs_redraw = false;
+        let mut cmd = WindowCommand::None;
+        let mut close_running_now = false;
 
-        match &mut self.mode {
-            WindowMode::Installer { state, hits, .. } => {
-                if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
-                    match *hit {
-                        InstallerHit::DragBar => action = Action::Drag,
-                        InstallerHit::ThemeToggle => {
-                            state.light_mode = !state.light_mode;
-                            needs_redraw = true;
-                        }
-                        InstallerHit::LangToggle => {
-                            state.opts.lang = state.opts.lang.toggle();
-                            needs_redraw = true;
-                        }
-                        InstallerHit::Minimize => action = Action::Minimize,
-                        InstallerHit::Close | InstallerHit::Cancel => action = Action::Close,
-                        InstallerHit::ScopeUser => {
-                            if state.opts.scope != InstallScope::CurrentUser {
-                                state.opts.scope = InstallScope::CurrentUser;
-                                state.opts.install_dir =
-                                    InstallScope::CurrentUser.default_install_dir();
-                                state.refresh_disk_and_uac();
-                                needs_redraw = true;
-                            }
-                        }
-                        InstallerHit::ScopeAllUsers => {
-                            if state.opts.scope != InstallScope::AllUsers {
-                                state.opts.scope = InstallScope::AllUsers;
-                                state.opts.install_dir =
-                                    InstallScope::AllUsers.default_install_dir();
-                                state.refresh_disk_and_uac();
-                                needs_redraw = true;
-                            }
-                        }
-                        InstallerHit::BrowseDir => action = Action::BrowseFolder,
-                        InstallerHit::ToggleDesktop => {
-                            state.opts.desktop_shortcut = !state.opts.desktop_shortcut;
-                            needs_redraw = true;
-                        }
-                        InstallerHit::ToggleStartMenu => {
-                            state.opts.start_menu_shortcut = !state.opts.start_menu_shortcut;
-                            needs_redraw = true;
-                        }
-                        InstallerHit::ToggleContextMenu => {
-                            state.opts.context_menu = !state.opts.context_menu;
-                            needs_redraw = true;
-                        }
-                        InstallerHit::ToggleLaunchAfter => {
-                            state.opts.launch_after = !state.opts.launch_after;
-                            needs_redraw = true;
-                        }
-                        InstallerHit::PrimaryAction => action = Action::StartInstall,
-                        InstallerHit::CloseRunningAndContinue => {
-                            action = Action::CloseRunningAndInstall;
-                        }
-                        InstallerHit::BackToReady | InstallerHit::Retry => {
-                            state.screen = InstallerScreen::Ready;
-                            state.refresh_disk_and_uac();
-                            needs_redraw = true;
-                        }
-                        InstallerHit::LaunchNow => action = Action::LaunchApp,
+        if let WindowMode::Installer { state, .. } = &mut self.mode {
+            match hit {
+                InstallerHit::DragBar => cmd = WindowCommand::Drag,
+                InstallerHit::ThemeToggle => {
+                    state.light_mode = !state.light_mode;
+                    needs_redraw = true;
+                }
+                InstallerHit::LangToggle => {
+                    state.opts.lang = state.opts.lang.toggle();
+                    needs_redraw = true;
+                }
+                InstallerHit::Minimize => cmd = WindowCommand::Minimize,
+                InstallerHit::Close | InstallerHit::Cancel => cmd = WindowCommand::Close,
+                InstallerHit::ScopeUser => {
+                    if state.opts.scope != InstallScope::CurrentUser {
+                        state.opts.scope = InstallScope::CurrentUser;
+                        state.opts.install_dir = InstallScope::CurrentUser.default_install_dir();
+                        state.refresh_disk_and_uac();
+                        needs_redraw = true;
                     }
+                }
+                InstallerHit::ScopeAllUsers => {
+                    if state.opts.scope != InstallScope::AllUsers {
+                        state.opts.scope = InstallScope::AllUsers;
+                        state.opts.install_dir = InstallScope::AllUsers.default_install_dir();
+                        state.refresh_disk_and_uac();
+                        needs_redraw = true;
+                    }
+                }
+                InstallerHit::BrowseDir => {
+                    let title = state.opts.lang.t(
+                        "Chọn thư mục cài đặt MinClean",
+                        "Select MinClean Install Folder",
+                    );
+                    cmd = WindowCommand::BrowseFolder { title };
+                }
+                InstallerHit::ToggleDesktop => {
+                    state.opts.desktop_shortcut = !state.opts.desktop_shortcut;
+                    needs_redraw = true;
+                }
+                InstallerHit::ToggleStartMenu => {
+                    state.opts.start_menu_shortcut = !state.opts.start_menu_shortcut;
+                    needs_redraw = true;
+                }
+                InstallerHit::ToggleContextMenu => {
+                    state.opts.context_menu = !state.opts.context_menu;
+                    needs_redraw = true;
+                }
+                InstallerHit::ToggleLaunchAfter => {
+                    state.opts.launch_after = !state.opts.launch_after;
+                    needs_redraw = true;
+                }
+                InstallerHit::PrimaryAction => return self.start_install_worker(),
+                InstallerHit::CloseRunningAndContinue => {
+                    close_running_now = true;
+                }
+                InstallerHit::BackToReady | InstallerHit::Retry => {
+                    state.screen = InstallerScreen::Ready;
+                    state.refresh_disk_and_uac();
+                    needs_redraw = true;
+                }
+                InstallerHit::LaunchNow => {
+                    cmd = WindowCommand::LaunchAppAndClose {
+                        install_dir: state.opts.install_dir.clone(),
+                    };
                 }
             }
-            WindowMode::Uninstaller { state, hits, .. } => {
-                if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
-                    match *hit {
-                        UninstallerHit::DragBar => action = Action::Drag,
-                        UninstallerHit::ThemeToggle => {
-                            state.light_mode = !state.light_mode;
-                            needs_redraw = true;
-                        }
-                        UninstallerHit::LangToggle => {
-                            state.lang = state.lang.toggle();
-                            needs_redraw = true;
-                        }
-                        UninstallerHit::Minimize => action = Action::Minimize,
-                        UninstallerHit::Close | UninstallerHit::Cancel | UninstallerHit::Finish => {
-                            action = Action::Close
-                        }
-                        UninstallerHit::TogglePurgeData => {
-                            state.purge_data = !state.purge_data;
-                            needs_redraw = true;
-                        }
-                        UninstallerHit::ConfirmUninstall => action = Action::StartUninstall,
-                    }
+        }
+
+        if close_running_now {
+            self.spawn_install_thread_unchecked(true);
+            return WindowCommand::None;
+        }
+        if needs_redraw {
+            self.apply_dwm_theme();
+            self.sync_window_title();
+            self.redraw();
+        }
+        cmd
+    }
+
+    fn activate_uninstaller_hit(&mut self, hit: UninstallerHit) -> WindowCommand {
+        let mut needs_redraw = false;
+        let mut cmd = WindowCommand::None;
+
+        if let WindowMode::Uninstaller { state, .. } = &mut self.mode {
+            match hit {
+                UninstallerHit::DragBar => cmd = WindowCommand::Drag,
+                UninstallerHit::ThemeToggle => {
+                    state.light_mode = !state.light_mode;
+                    needs_redraw = true;
                 }
+                UninstallerHit::LangToggle => {
+                    state.lang = state.lang.toggle();
+                    needs_redraw = true;
+                }
+                UninstallerHit::Minimize => cmd = WindowCommand::Minimize,
+                UninstallerHit::Close | UninstallerHit::Cancel | UninstallerHit::Finish => {
+                    cmd = WindowCommand::Close;
+                }
+                UninstallerHit::TogglePurgeData => {
+                    state.purge_data = !state.purge_data;
+                    needs_redraw = true;
+                }
+                UninstallerHit::ConfirmUninstall => return self.start_uninstall_action(),
             }
         }
 
         if needs_redraw {
             self.apply_dwm_theme();
+            self.sync_window_title();
             self.redraw();
         }
+        cmd
+    }
 
-        match action {
-            Action::None => WindowCommand::None,
-            Action::Drag => WindowCommand::Drag,
-            Action::Minimize => WindowCommand::Minimize,
-            Action::Close => WindowCommand::Close,
-            Action::BrowseFolder => {
-                if let WindowMode::Installer { state, .. } = &self.mode {
-                    let title = state.opts.lang.t(
-                        "Chọn thư mục cài đặt MinClean",
-                        "Select MinClean Install Folder",
-                    );
-                    WindowCommand::BrowseFolder { title }
-                } else {
-                    WindowCommand::None
+    fn handle_click(&mut self, px: f32, py: f32) -> WindowCommand {
+        let lx = px / self.scale;
+        let ly = py / self.scale;
+
+        match &mut self.mode {
+            WindowMode::Installer { state, hits, .. } => {
+                state.focused = None;
+                if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
+                    let h = *hit;
+                    return self.activate_installer_hit(h);
                 }
             }
-            Action::StartInstall => self.start_install_worker(),
-            Action::CloseRunningAndInstall => {
-                if let WindowMode::Installer { state, .. } = &self.mode {
-                    WindowCommand::CloseRunningAndInstall {
-                        target_exe: state.opts.install_dir.join("MinClean.exe"),
-                    }
-                } else {
-                    WindowCommand::None
+            WindowMode::Uninstaller { state, hits, .. } => {
+                state.focused = None;
+                if let Some((_, hit)) = hits.iter().rev().find(|(r, _)| r.contains(lx, ly)) {
+                    let h = *hit;
+                    return self.activate_uninstaller_hit(h);
                 }
             }
-            Action::LaunchApp => {
-                if let WindowMode::Installer { state, .. } = &self.mode {
-                    WindowCommand::LaunchAppAndClose {
-                        install_dir: state.opts.install_dir.clone(),
-                    }
-                } else {
-                    WindowCommand::Close
-                }
-            }
-            Action::StartUninstall => self.start_uninstall_action(),
         }
+        WindowCommand::None
     }
 
     fn handle_key_down(&mut self, vk: u16) -> WindowCommand {
         if vk == VK_ESCAPE {
-            let busy = match &self.mode {
+            if !self.needs_animation() {
+                return WindowCommand::Close;
+            }
+        } else if vk == VK_TAB {
+            let reverse = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
+            match &mut self.mode {
+                WindowMode::Installer { state, hits, .. } => {
+                    let focusables: Vec<InstallerHit> = hits
+                        .iter()
+                        .map(|(_, h)| *h)
+                        .filter(|h| !matches!(h, InstallerHit::DragBar))
+                        .collect();
+                    if !focusables.is_empty() {
+                        let next_idx = match state
+                            .focused
+                            .and_then(|f| focusables.iter().position(|x| *x == f))
+                        {
+                            Some(i) if reverse => (i + focusables.len() - 1) % focusables.len(),
+                            Some(i) => (i + 1) % focusables.len(),
+                            None if reverse => focusables.len() - 1,
+                            None => 0,
+                        };
+                        state.focused = Some(focusables[next_idx]);
+                        state.hovered = state.focused;
+                        self.redraw();
+                    }
+                }
+                WindowMode::Uninstaller { state, hits, .. } => {
+                    let focusables: Vec<UninstallerHit> = hits
+                        .iter()
+                        .map(|(_, h)| *h)
+                        .filter(|h| !matches!(h, UninstallerHit::DragBar))
+                        .collect();
+                    if !focusables.is_empty() {
+                        let next_idx = match state
+                            .focused
+                            .and_then(|f| focusables.iter().position(|x| *x == f))
+                        {
+                            Some(i) if reverse => (i + focusables.len() - 1) % focusables.len(),
+                            Some(i) => (i + 1) % focusables.len(),
+                            None if reverse => focusables.len() - 1,
+                            None => 0,
+                        };
+                        state.focused = Some(focusables[next_idx]);
+                        state.hovered = state.focused;
+                        self.redraw();
+                    }
+                }
+            }
+        } else if vk == VK_SPACE {
+            match &self.mode {
                 WindowMode::Installer { state, .. } => {
-                    matches!(state.screen, InstallerScreen::Installing { .. })
+                    if let Some(hit) = state.focused {
+                        return self.activate_installer_hit(hit);
+                    }
                 }
                 WindowMode::Uninstaller { state, .. } => {
-                    matches!(state.screen, UninstallerScreen::Removing { .. })
+                    if let Some(hit) = state.focused {
+                        return self.activate_uninstaller_hit(hit);
+                    }
                 }
-            };
-            if !busy {
-                return WindowCommand::Close;
             }
         } else if vk == VK_RETURN {
             match &self.mode {
-                WindowMode::Installer { state, .. } => match state.screen {
-                    InstallerScreen::Ready if state.has_enough_space() => {
-                        return self.start_install_worker();
+                WindowMode::Installer { state, .. } => {
+                    if let Some(hit) = state.focused {
+                        return self.activate_installer_hit(hit);
                     }
-                    InstallerScreen::Done => {
-                        return WindowCommand::LaunchAppAndClose {
-                            install_dir: state.opts.install_dir.clone(),
-                        };
+                    match state.screen {
+                        InstallerScreen::Ready if state.has_enough_space() => {
+                            return self.start_install_worker();
+                        }
+                        InstallerScreen::Done => {
+                            return WindowCommand::Close;
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 WindowMode::Uninstaller { state, .. } => {
+                    if let Some(hit) = state.focused {
+                        return self.activate_uninstaller_hit(hit);
+                    }
                     if matches!(state.screen, UninstallerScreen::Done) {
                         return WindowCommand::Close;
                     }
@@ -701,7 +795,7 @@ fn execute_window_command(hwnd: HWND, cell: &RefCell<WindowCtx>, cmd: WindowComm
             false,
             lang,
         ) {
-            Ok(()) => unsafe {
+            Ok(_child) => unsafe {
                 DestroyWindow(hwnd);
             },
             Err(e) => {
@@ -710,12 +804,6 @@ fn execute_window_command(hwnd: HWND, cell: &RefCell<WindowCtx>, cmd: WindowComm
                 }
             }
         },
-        WindowCommand::CloseRunningAndInstall { target_exe } => {
-            let _ = win32_ops::close_running_minclean(&target_exe);
-            if let Ok(mut ctx) = cell.try_borrow_mut() {
-                ctx.spawn_install_thread_unchecked();
-            }
-        }
         WindowCommand::LaunchAppAndClose { install_dir } => {
             let _ = win32_ops::launch_installed_app(&install_dir);
             unsafe {
@@ -867,6 +955,18 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             0
+        }
+        WM_CLOSE => {
+            let busy = cell
+                .try_borrow()
+                .map(|ctx| ctx.needs_animation())
+                .unwrap_or(false);
+            if busy {
+                0
+            } else {
+                DestroyWindow(hwnd);
+                0
+            }
         }
         WM_DESTROY => {
             if let Ok(mut ctx) = cell.try_borrow_mut() {
@@ -1047,13 +1147,16 @@ pub fn launch_installer_window(
     state: InstallerState,
     auto_start: bool,
 ) {
-    let title = format!("MinClean v{} Setup", trailer.version);
+    let title = match state.opts.lang {
+        Lang::Vi => format!("Cài đặt MinClean v{}", trailer.version),
+        Lang::En => format!("MinClean v{} Setup", trailer.version),
+    };
     run_window_loop(
         &title,
         INSTALLER_W,
         INSTALLER_H,
         WindowMode::Installer {
-            state,
+            state: Box::new(state),
             hits: Vec::new(),
             trailer,
             self_exe,
@@ -1063,8 +1166,9 @@ pub fn launch_installer_window(
 }
 
 pub fn launch_uninstaller_window(state: UninstallerState, is_worker_mode: bool, auto_start: bool) {
+    let title = state.lang.t("Gỡ cài đặt MinClean", "Uninstall MinClean");
     run_window_loop(
-        "Uninstall MinClean",
+        title,
         UNINSTALLER_W,
         UNINSTALLER_H,
         WindowMode::Uninstaller {
@@ -1074,4 +1178,8 @@ pub fn launch_uninstaller_window(state: UninstallerState, is_worker_mode: bool, 
             auto_start,
         },
     );
+    // Schedule temp worker self-deletion ONLY after the GUI window closes and releases the file lock!
+    if is_worker_mode {
+        win32_ops::schedule_temp_self_delete_on_exit();
+    }
 }

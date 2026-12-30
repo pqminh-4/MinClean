@@ -38,6 +38,7 @@ pub struct UninstallerState {
     pub lang: Lang,
     pub screen: UninstallerScreen,
     pub hovered: Option<UninstallerHit>,
+    pub focused: Option<UninstallerHit>,
     pub anim_time: f32,
 }
 
@@ -184,7 +185,7 @@ pub fn render_uninstaller(
         if is_busy {
             p.text_muted
         } else if close_hov {
-            p.text_primary
+            p.text_on_cta
         } else {
             p.text_secondary
         },
@@ -379,14 +380,14 @@ pub fn render_uninstaller(
                 del_r.h,
                 9.0,
                 if del_hov {
-                    [235, 92, 110, 255]
+                    [208, 60, 80, 255]
                 } else {
-                    [220, 78, 96, 255]
+                    [192, 54, 73, 255]
                 },
                 if del_hov {
-                    [212, 69, 88, 255]
+                    [184, 48, 66, 255]
                 } else {
-                    [196, 60, 78, 255]
+                    [168, 42, 60, 255]
                 },
             );
             canvas.draw_top_specular_hairline(del_r.x, del_r.y, del_r.w, 9.0, p.specular_top);
@@ -396,7 +397,7 @@ pub fn render_uninstaller(
             let extra = if st.needs_uac { 18.0 } else { 0.0 };
             let mut tx = del_r.x + (del_r.w - (tw + extra)) * 0.5;
             if st.needs_uac {
-                canvas.draw_icon_shield(tx + 6.0, del_r.y + del_r.h * 0.5, 13.0, p.text_primary);
+                canvas.draw_icon_shield(tx + 6.0, del_r.y + del_r.h * 0.5, 13.0, p.text_on_cta);
                 tx += 18.0;
             }
             canvas.draw_text(
@@ -406,7 +407,7 @@ pub fn render_uninstaller(
                 del_r.y + 10.5,
                 13.0,
                 FontKind::SemiBold,
-                p.text_primary,
+                p.text_on_cta,
             );
             hits.push((del_r, UninstallerHit::ConfirmUninstall));
         }
@@ -544,6 +545,21 @@ pub fn render_uninstaller(
                 p.text_primary,
             );
             hits.push((close_r, UninstallerHit::Close));
+        }
+    }
+
+    // Keyboard Tab focus ring
+    if let Some(foc) = st.focused {
+        if let Some((r, _)) = hits.iter().find(|(_, h)| *h == foc) {
+            canvas.stroke_rounded_rect(
+                r.x - 1.5,
+                r.y - 1.5,
+                r.w + 3.0,
+                r.h + 3.0,
+                10.0,
+                2.0,
+                p.sage_jade,
+            );
         }
     }
 

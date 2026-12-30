@@ -264,8 +264,10 @@ pub fn list_drives() -> Vec<DriveInfo> {
         }
     }
 
+    let deadline = std::time::Instant::now() + Duration::from_millis(750);
     for rx in remote_receivers {
-        if let Ok(Some(info)) = rx.recv_timeout(Duration::from_millis(750)) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if let Ok(Some(info)) = rx.recv_timeout(remaining) {
             drives.push(info);
         }
     }

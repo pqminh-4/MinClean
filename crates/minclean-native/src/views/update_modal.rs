@@ -15,11 +15,14 @@ pub fn view(app: &MinCleanApp) -> Option<Element<'_, Message>> {
     let p = app.palette();
 
     let mode_label = if info.install_kind.is_all_users() {
-        "Silent Setup (All Users)"
+        l.t(
+            "Cập nhật bộ cài (Mọi người dùng)",
+            "Silent Setup (All Users)",
+        )
     } else if info.install_kind.is_nsis() {
-        "Silent Setup Update"
+        l.t("Cập nhật bộ cài tự động", "Silent Setup Update")
     } else {
-        "Portable Atomic Swap"
+        l.t("Hoán đổi Portable nguyên tử", "Portable Atomic Swap")
     };
 
     let notes = match l {

@@ -111,6 +111,8 @@ fn main() {
                 light_mode: win32_ops::detect_windows_light_theme(),
                 screen: InstallerScreen::Ready,
                 hovered: None,
+                focused: None,
+                auto_launched: false,
                 anim_time: 0.0,
             };
             state.refresh_disk_and_uac();
@@ -119,7 +121,7 @@ fn main() {
             ui::window::launch_installer_window(self_exe, trailer, state, auto_start);
         }
         CliAction::UninstallSilent { purge_data } => {
-            let existing = win32_ops::detect_existing_install(None);
+            let existing = win32_ops::detect_existing_install_for_uninstaller(&self_exe);
             let scope = existing
                 .as_ref()
                 .map(|e| e.scope)
@@ -129,14 +131,24 @@ fn main() {
                 .map(|e| e.install_dir.clone())
                 .unwrap_or_else(|| scope.default_install_dir());
 
-            let _ = win32_ops::spawn_self_deleting_uninstall_worker(
+            if win32_ops::dir_requires_elevation(scope, &install_dir) {
+                // Silent uninstall of an All-Users / protected install requires elevation (ERROR_ACCESS_DENIED = 5)
+                std::process::exit(5);
+            }
+
+            match win32_ops::spawn_self_deleting_uninstall_worker(
                 &install_dir,
                 scope,
                 purge_data,
                 true,
                 default_lang,
-            );
-            std::process::exit(0);
+            ) {
+                Ok(mut child) => {
+                    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+                    std::process::exit(code);
+                }
+                Err(_) => std::process::exit(1),
+            }
         }
         CliAction::UninstallWorker {
             install_dir,
@@ -146,7 +158,9 @@ fn main() {
             lang,
         } => {
             if silent {
-                match win32_ops::execute_uninstall_worker(&install_dir, scope, purge_data) {
+                let res = win32_ops::execute_uninstall_worker(&install_dir, scope, purge_data);
+                win32_ops::schedule_temp_self_delete_on_exit();
+                match res {
                     Ok(()) => std::process::exit(0),
                     Err(_) => std::process::exit(1),
                 }
@@ -161,6 +175,7 @@ fn main() {
                     lang,
                     screen: UninstallerScreen::Removing { progress: 0.1 },
                     hovered: None,
+                    focused: None,
                     anim_time: 0.0,
                 };
                 #[cfg(windows)]
@@ -172,7 +187,7 @@ fn main() {
             purge_data,
             lang_override,
         } => {
-            let existing = win32_ops::detect_existing_install(None);
+            let existing = win32_ops::detect_existing_install_for_uninstaller(&self_exe);
             let scope = existing
                 .as_ref()
                 .map(|e| e.scope)
@@ -194,6 +209,7 @@ fn main() {
                 lang: lang_override.unwrap_or(default_lang),
                 screen: UninstallerScreen::Confirm,
                 hovered: None,
+                focused: None,
                 anim_time: 0.0,
             };
             #[cfg(windows)]

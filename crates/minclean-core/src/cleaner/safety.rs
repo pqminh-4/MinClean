@@ -3,10 +3,21 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 static CUSTOM_EXCLUSIONS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteSafetyPolicy {
+    /// Strict user-initiated deletion (Disk Analyzer, Dedup, Uninstaller): blocks `.git`/`.ssh`/`.gnupg`/`.env`
+    /// both directly and anywhere inside descendants.
+    StrictUserTree,
+    /// Manifest-verified build artifact or package/system cache (`node_modules`, `target`, `.venv`,
+    /// `%CARGO_HOME%\git\checkouts`, `%TEMP%`): still blocks OS paths, drive/UNC roots, profile roots,
+    /// custom exclusions, and direct `.ssh`/`.gnupg`/real `.env`, while allowing nested `.git` checkouts.
+    VerifiedCacheOrArtifact,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -200,10 +211,11 @@ fn canonicalize_for_guard(path: &Path) -> PathBuf {
 
 fn normalize_for_guard(path: &Path) -> String {
     let abs = canonicalize_for_guard(path);
-    let raw = abs
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
+    normalize_path_lexical(&abs)
+}
+
+fn normalize_path_lexical(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\").to_lowercase();
     let stripped = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
     let stripped = stripped
         .strip_prefix("unc\\")
@@ -212,11 +224,35 @@ fn normalize_for_guard(path: &Path) -> String {
     stripped.trim_end_matches('\\').to_string()
 }
 
+fn is_unc_root_or_share(norm: &str) -> bool {
+    if let Some(rest) = norm.strip_prefix("\\\\") {
+        let segs = rest.split('\\').filter(|s| !s.is_empty()).count();
+        return segs <= 2;
+    }
+    false
+}
+
 fn is_protected_secret_dir_name(lower: &str) -> bool {
     matches!(lower, ".git" | ".ssh" | ".gnupg")
 }
 
+fn is_protected_credential_dir_name(lower: &str) -> bool {
+    matches!(lower, ".ssh" | ".gnupg")
+}
+
 fn is_protected_secret_file_name(lower: &str) -> bool {
+    if matches!(
+        lower,
+        ".env.example"
+            | ".env.sample"
+            | ".env.template"
+            | ".env.defaults"
+            | ".env.schema"
+            | ".env.dist"
+            | ".env.test"
+    ) {
+        return false;
+    }
     lower == ".env" || lower.starts_with(".env.") || lower == "id_rsa" || lower == "id_ed25519"
 }
 
@@ -241,7 +277,7 @@ fn find_protected_descendant(dir: &Path) -> Option<PathBuf> {
             continue;
         };
         for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
             let entry_path = entry.path();
             if is_protected_secret_dir_name(&name) || is_protected_secret_file_name(&name) {
                 let display_clean = entry_path
@@ -262,18 +298,36 @@ fn find_protected_descendant(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Hardcoded Immutable Safety Blocklist — prevents accidental deletion of critical Windows,
-/// user profile roots, Git repositories, SSH/environment secrets, or user custom exclusions
-/// (including deleting a parent directory that contains protected subtrees or secrets).
+/// user profile roots, UNC share roots, Git repositories, SSH/environment secrets, or user custom
+/// exclusions (including deleting a parent directory that contains protected subtrees or secrets).
 pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
+    assert_safe_to_delete_with_policy(path, DeleteSafetyPolicy::StrictUserTree)
+}
+
+pub fn assert_safe_to_delete_with_policy(
+    path: &Path,
+    policy: DeleteSafetyPolicy,
+) -> Result<(), String> {
+    let raw_lex = normalize_path_lexical(path);
+    if raw_lex.is_empty() {
+        return Err("Refusing to delete empty path".to_string());
+    }
+    if is_unc_root_or_share(&raw_lex) {
+        return Err(format!(
+            "Protected drive or network share root cannot be deleted: {}",
+            path.display()
+        ));
+    }
+
     let norm = normalize_for_guard(path);
     if norm.is_empty() {
         return Err("Refusing to delete empty path".to_string());
     }
 
-    // Block drive roots (e.g. "c:", "d:")
-    if norm.len() == 2 && norm.ends_with(':') {
+    // Block drive roots (e.g. "c:", "d:") and UNC share roots ("\\server", "\\server\share")
+    if (norm.len() == 2 && norm.ends_with(':')) || is_unc_root_or_share(&norm) {
         return Err(format!(
-            "Protected drive root cannot be deleted: {}",
+            "Protected drive or network share root cannot be deleted: {}",
             path.display()
         ));
     }
@@ -281,7 +335,7 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
     let sys_drive = std::env::var("SystemDrive")
         .unwrap_or_else(|_| "C:".to_string())
         .trim_end_matches('\\')
-        .to_ascii_lowercase();
+        .to_lowercase();
     let sys_root = std::env::var("SystemRoot")
         .map(|v| normalize_for_guard(Path::new(&v)))
         .unwrap_or_else(|_| format!("{sys_drive}\\windows"));
@@ -366,8 +420,12 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
     // Protect Git history, SSH keys, and .env secrets (direct path or path segment)
     let resolved = PathBuf::from(&norm);
     for comp in resolved.components() {
-        let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-        if is_protected_secret_dir_name(&seg) {
+        let seg = comp.as_os_str().to_string_lossy().to_lowercase();
+        let blocked = match policy {
+            DeleteSafetyPolicy::StrictUserTree => is_protected_secret_dir_name(&seg),
+            DeleteSafetyPolicy::VerifiedCacheOrArtifact => is_protected_credential_dir_name(&seg),
+        };
+        if blocked {
             return Err(format!(
                 "Protected developer secret/VCS folder (.git / .ssh) blocked: {}",
                 path.display()
@@ -375,7 +433,7 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
         }
     }
     if let Some(fname) = resolved.file_name().and_then(|s| s.to_str()) {
-        let fl = fname.to_ascii_lowercase();
+        let fl = fname.to_lowercase();
         if is_protected_secret_file_name(&fl) {
             return Err(format!(
                 "Protected secret file blocked by Safety Kernel: {}",
@@ -385,70 +443,176 @@ pub fn assert_safe_to_delete(path: &Path) -> Result<(), String> {
     }
 
     // Block deleting any parent directory that contains protected secrets/VCS inside it
-    if let Some(blocked_child) = find_protected_descendant(path) {
-        return Err(format!(
-            "Folder blocked by Safety Kernel because it contains protected item: {}",
-            blocked_child.display()
-        ));
+    if policy == DeleteSafetyPolicy::StrictUserTree {
+        if let Some(blocked_child) = find_protected_descendant(path) {
+            return Err(format!(
+                "Folder blocked by Safety Kernel because it contains protected item: {}",
+                blocked_child.display()
+            ));
+        }
     }
 
     Ok(())
 }
 
-/// Fast non-recursive check whether a path itself (without walking descendants) falls inside
-/// protected system subtrees, secret/VCS rules, or user custom exclusions.
-pub fn is_path_protected_shallow(path: &Path) -> bool {
-    let norm = normalize_for_guard(path);
-    if norm.is_empty() || (norm.len() == 2 && norm.ends_with(':')) {
-        return true;
-    }
-    let sys_drive = std::env::var("SystemDrive")
-        .unwrap_or_else(|_| "C:".to_string())
-        .trim_end_matches('\\')
-        .to_ascii_lowercase();
-    let sys_root = std::env::var("SystemRoot")
-        .map(|v| normalize_for_guard(Path::new(&v)))
-        .unwrap_or_else(|_| format!("{sys_drive}\\windows"));
+/// Pre-computed non-recursive guard context for high-throughput scans (Dedup Stage 1 & Cleaner
+/// measurement) so we never re-read env vars, lock `CUSTOM_EXCLUSIONS`, or call `CreateFileW`
+/// twice per file.
+pub struct ShallowGuardContext {
+    forbidden_prefixes: Vec<String>,
+    custom_exclusions: Vec<String>,
+}
 
-    let forbidden_prefixes = [
-        format!("{sys_root}\\system32"),
-        format!("{sys_root}\\syswow64"),
-        format!("{sys_root}\\winsxs"),
-        format!("{sys_root}\\boot"),
-        format!("{sys_root}\\servicing"),
-        format!("{sys_root}\\systemapps"),
-        format!("{sys_drive}\\system volume information"),
-        format!("{sys_drive}\\recovery"),
-    ];
-    for prefix in &forbidden_prefixes {
-        if &norm == prefix || norm.starts_with(&format!("{prefix}\\")) {
-            return true;
+impl Default for ShallowGuardContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShallowGuardContext {
+    pub fn new() -> Self {
+        let sys_drive = std::env::var("SystemDrive")
+            .unwrap_or_else(|_| "C:".to_string())
+            .trim_end_matches('\\')
+            .to_lowercase();
+        let sys_root = std::env::var("SystemRoot")
+            .map(|v| normalize_for_guard(Path::new(&v)))
+            .unwrap_or_else(|_| format!("{sys_drive}\\windows"));
+
+        let forbidden_prefixes = vec![
+            format!("{sys_root}\\system32"),
+            format!("{sys_root}\\syswow64"),
+            format!("{sys_root}\\winsxs"),
+            format!("{sys_root}\\boot"),
+            format!("{sys_root}\\servicing"),
+            format!("{sys_root}\\systemapps"),
+            format!("{sys_drive}\\system volume information"),
+            format!("{sys_drive}\\recovery"),
+        ];
+        let custom_exclusions = CUSTOM_EXCLUSIONS
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        Self {
+            forbidden_prefixes,
+            custom_exclusions,
         }
     }
-    if let Ok(excl) = CUSTOM_EXCLUSIONS.read() {
-        for protected in excl.iter() {
-            if &norm == protected || norm.starts_with(&format!("{protected}\\")) {
+
+    /// Canonicalizes a directory once (resolving junctions/8.3 names) into lowercase guard form.
+    pub fn canonicalize_dir_norm(&self, dir: &Path) -> String {
+        normalize_for_guard(dir)
+    }
+
+    /// Checks a normalized path string strictly in RAM without filesystem I/O.
+    pub fn is_norm_protected(&self, norm: &str, check_vcs: bool) -> bool {
+        if norm.is_empty() || (norm.len() == 2 && norm.ends_with(':')) || is_unc_root_or_share(norm)
+        {
+            return true;
+        }
+        for prefix in &self.forbidden_prefixes {
+            if norm == prefix
+                || (norm.len() > prefix.len()
+                    && norm.starts_with(prefix)
+                    && norm.as_bytes()[prefix.len()] == b'\\')
+            {
                 return true;
             }
         }
+        for protected in &self.custom_exclusions {
+            if norm == protected
+                || (norm.len() > protected.len()
+                    && norm.starts_with(protected)
+                    && norm.as_bytes()[protected.len()] == b'\\')
+            {
+                return true;
+            }
+        }
+        let resolved = Path::new(norm);
+        for comp in resolved.components() {
+            let seg = comp.as_os_str().to_string_lossy();
+            let blocked = if check_vcs {
+                is_protected_secret_dir_name(&seg)
+            } else {
+                is_protected_credential_dir_name(&seg)
+            };
+            if blocked {
+                return true;
+            }
+        }
+        if let Some(fname) = resolved.file_name().and_then(|s| s.to_str()) {
+            if is_protected_secret_file_name(fname) {
+                return true;
+            }
+        }
+        false
     }
-    let resolved = PathBuf::from(&norm);
-    for comp in resolved.components() {
-        let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-        if is_protected_secret_dir_name(&seg) {
+
+    /// Zero-handle in-RAM check for a direct child entry under an already-canonicalized directory.
+    pub fn is_child_protected(
+        &self,
+        parent_norm: &str,
+        child_name: &str,
+        is_dir: bool,
+        check_vcs: bool,
+    ) -> bool {
+        let lower_name = child_name.to_lowercase();
+        if is_dir {
+            let dir_blocked = if check_vcs {
+                is_protected_secret_dir_name(&lower_name)
+            } else {
+                is_protected_credential_dir_name(&lower_name)
+            };
+            if dir_blocked {
+                return true;
+            }
+        } else if is_protected_secret_file_name(&lower_name) {
             return true;
         }
-    }
-    if let Some(fname) = resolved.file_name().and_then(|s| s.to_str()) {
-        if is_protected_secret_file_name(&fname.to_ascii_lowercase()) {
-            return true;
+
+        let child_norm = if parent_norm.is_empty() {
+            lower_name
+        } else {
+            format!("{parent_norm}\\{lower_name}")
+        };
+
+        for prefix in &self.forbidden_prefixes {
+            if child_norm == *prefix
+                || (child_norm.len() > prefix.len()
+                    && child_norm.starts_with(prefix)
+                    && child_norm.as_bytes()[prefix.len()] == b'\\')
+            {
+                return true;
+            }
         }
+        for protected in &self.custom_exclusions {
+            if child_norm == *protected
+                || (child_norm.len() > protected.len()
+                    && child_norm.starts_with(protected)
+                    && child_norm.as_bytes()[protected.len()] == b'\\')
+            {
+                return true;
+            }
+        }
+        false
     }
-    false
+}
+
+/// Fast non-recursive check whether a path itself (without walking descendants) falls inside
+/// protected system subtrees, secret/VCS rules, or user custom exclusions.
+pub fn is_path_protected_shallow(path: &Path) -> bool {
+    let raw_lex = normalize_path_lexical(path);
+    if raw_lex.is_empty() || is_unc_root_or_share(&raw_lex) {
+        return true;
+    }
+    let ctx = ShallowGuardContext::new();
+    let norm = ctx.canonicalize_dir_norm(path);
+    ctx.is_norm_protected(&norm, true)
 }
 
 #[cfg(windows)]
-fn clear_readonly_attribute(path: &Path) {
+pub(crate) fn clear_readonly_attribute(path: &Path) {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY, INVALID_FILE_ATTRIBUTES,
@@ -464,7 +628,51 @@ fn clear_readonly_attribute(path: &Path) {
 }
 
 #[cfg(not(windows))]
-fn clear_readonly_attribute(_path: &Path) {}
+pub(crate) fn clear_readonly_attribute(_path: &Path) {}
+
+/// Recursively verifies (without following symlinks) that `path` AND every nested descendant
+/// inside it were last modified at or before `cutoff`. Prevents deleting an active `%TEMP%`
+/// subfolder whose top-level `mtime` is old while inner session files are still being written.
+pub(crate) fn is_entry_older_than_cutoff(path: &Path, cutoff: SystemTime) -> bool {
+    let ext = to_extended_path(path);
+    let Ok(meta) = fs::symlink_metadata(&ext) else {
+        return false;
+    };
+    if let Ok(modified) = meta.modified() {
+        if modified > cutoff {
+            return false;
+        }
+    }
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return true;
+    }
+
+    let mut stack: Vec<(PathBuf, usize)> = vec![(ext, 0)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > 32 {
+            // Too deeply nested to safely confirm all children are stale
+            return false;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            return false;
+        };
+        for entry in rd.flatten() {
+            let child = entry.path();
+            let Ok(md) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if let Ok(modified) = md.modified() {
+                if modified > cutoff {
+                    return false;
+                }
+            }
+            if md.is_dir() && !md.file_type().is_symlink() {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    true
+}
 
 /// Computes `(file_count, total_bytes)` of a file or directory without following symlinks/junctions.
 pub fn measure_path(path: &Path) -> (u64, u64) {
@@ -563,20 +771,39 @@ fn permanent_remove_tree(path: &Path, out: &mut CleanOutcome) {
     let removed = AtomicU64::new(0);
     let bytes = AtomicU64::new(0);
     let locked = AtomicU64::new(0);
+    let sample_errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn push_sample_err(errs: &Mutex<Vec<String>>, p: &Path, e: &std::io::Error) {
+        if let Ok(mut guard) = errs.lock() {
+            if guard.len() < 12 {
+                let clean = p
+                    .to_string_lossy()
+                    .strip_prefix("\\\\?\\")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| p.display().to_string());
+                guard.push(format!("{clean}: {e}"));
+            }
+        }
+    }
 
     fn unlink_dir_par(
         dir: &Path,
         removed: &AtomicU64,
         bytes: &AtomicU64,
         locked: &AtomicU64,
+        sample_errors: &Mutex<Vec<String>>,
         depth: usize,
     ) {
         if depth > 96 {
             return;
         }
-        let Ok(rd) = fs::read_dir(dir) else {
-            locked.fetch_add(1, Ordering::Relaxed);
-            return;
+        let rd = match fs::read_dir(dir) {
+            Ok(r) => r,
+            Err(e) => {
+                locked.fetch_add(1, Ordering::Relaxed);
+                push_sample_err(sample_errors, dir, &e);
+                return;
+            }
         };
         let entries: Vec<_> = rd.flatten().collect();
 
@@ -584,30 +811,36 @@ fn permanent_remove_tree(path: &Path, out: &mut CleanOutcome) {
             let p = entry.path();
             let Ok(ft) = entry.file_type() else { return };
             if ft.is_symlink() {
-                if fs::remove_dir(&p).or_else(|_| fs::remove_file(&p)).is_ok() {
-                    removed.fetch_add(1, Ordering::Relaxed);
-                } else {
+                if let Err(e) = fs::remove_dir(&p).or_else(|_| fs::remove_file(&p)) {
                     locked.fetch_add(1, Ordering::Relaxed);
+                    push_sample_err(sample_errors, &p, &e);
+                } else {
+                    removed.fetch_add(1, Ordering::Relaxed);
                 }
                 return;
             }
             if ft.is_dir() {
-                unlink_dir_par(&p, removed, bytes, locked, depth + 1);
-                let _ = fs::remove_dir(&p);
+                unlink_dir_par(&p, removed, bytes, locked, sample_errors, depth + 1);
+                // Clear FILE_ATTRIBUTE_READONLY on subdirectories too (critical for Go GOMODCACHE!)
+                clear_readonly_attribute(&p);
+                if let Err(e) = fs::remove_dir(&p) {
+                    locked.fetch_add(1, Ordering::Relaxed);
+                    push_sample_err(sample_errors, &p, &e);
+                }
             } else {
-                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if let Ok(md) = entry.metadata() {
-                    if md.permissions().readonly() {
-                        clear_readonly_attribute(&p);
-                    }
+                let md = entry.metadata().ok();
+                let sz = md.as_ref().map(|m| m.len()).unwrap_or(0);
+                if md.as_ref().is_some_and(|m| m.permissions().readonly()) {
+                    clear_readonly_attribute(&p);
                 }
                 match fs::remove_file(&p) {
                     Ok(_) => {
                         removed.fetch_add(1, Ordering::Relaxed);
                         bytes.fetch_add(sz, Ordering::Relaxed);
                     }
-                    Err(_) => {
+                    Err(e) => {
                         locked.fetch_add(1, Ordering::Relaxed);
+                        push_sample_err(sample_errors, &p, &e);
                     }
                 }
             }
@@ -620,14 +853,15 @@ fn permanent_remove_tree(path: &Path, out: &mut CleanOutcome) {
         }
     }
 
-    unlink_dir_par(&ext, &removed, &bytes, &locked, 0);
+    unlink_dir_par(&ext, &removed, &bytes, &locked, &sample_errors, 0);
 
     let sub_removed = removed.load(Ordering::Relaxed);
     let sub_locked = locked.load(Ordering::Relaxed);
-
-    if meta.permissions().readonly() {
-        clear_readonly_attribute(&ext);
+    if let Ok(mut errs) = sample_errors.lock() {
+        out.errors.append(&mut *errs);
     }
+
+    clear_readonly_attribute(&ext);
     match fs::remove_dir(&ext) {
         Ok(_) => {
             out.items_removed += sub_removed.max(1);
@@ -645,12 +879,10 @@ fn permanent_remove_tree(path: &Path, out: &mut CleanOutcome) {
     out.skipped_locked += sub_locked;
 }
 
-/// Safely deletes a file or entire folder (e.g. `node_modules` or selected Analyzer node).
-pub fn delete_path_safe(path: &Path, mode: DeleteMode) -> Result<CleanOutcome, String> {
-    assert_safe_to_delete(path)?;
+fn delete_path_unchecked(path: &Path, mode: DeleteMode) -> CleanOutcome {
     let ext = to_extended_path(path);
     if fs::symlink_metadata(&ext).is_err() {
-        return Ok(CleanOutcome::default());
+        return CleanOutcome::default();
     }
 
     let mut out = CleanOutcome::default();
@@ -678,7 +910,22 @@ pub fn delete_path_safe(path: &Path, mode: DeleteMode) -> Result<CleanOutcome, S
             permanent_remove_tree(path, &mut out);
         }
     }
-    Ok(out)
+    out
+}
+
+/// Safely deletes a file or entire folder using the strict Safety Kernel policy.
+pub fn delete_path_safe(path: &Path, mode: DeleteMode) -> Result<CleanOutcome, String> {
+    delete_path_safe_with_policy(path, mode, DeleteSafetyPolicy::StrictUserTree)
+}
+
+/// Safely deletes a file or folder under the specified `DeleteSafetyPolicy`.
+pub fn delete_path_safe_with_policy(
+    path: &Path,
+    mode: DeleteMode,
+    policy: DeleteSafetyPolicy,
+) -> Result<CleanOutcome, String> {
+    assert_safe_to_delete_with_policy(path, policy)?;
+    Ok(delete_path_unchecked(path, mode))
 }
 
 /// Safely cleans entries *inside* a cache directory while keeping the directory itself intact.
@@ -688,6 +935,22 @@ pub fn clean_directory_contents(
     mode: DeleteMode,
     min_age_hours: Option<u64>,
     prefix_filter: Option<&str>,
+) -> Result<CleanOutcome, String> {
+    clean_directory_contents_with_policy(
+        dir,
+        mode,
+        min_age_hours,
+        prefix_filter,
+        DeleteSafetyPolicy::StrictUserTree,
+    )
+}
+
+pub fn clean_directory_contents_with_policy(
+    dir: &Path,
+    mode: DeleteMode,
+    min_age_hours: Option<u64>,
+    prefix_filter: Option<&str>,
+    policy: DeleteSafetyPolicy,
 ) -> Result<CleanOutcome, String> {
     let ext_dir = to_extended_path(dir);
     let Ok(meta) = fs::symlink_metadata(&ext_dir) else {
@@ -716,39 +979,35 @@ pub fn clean_directory_contents(
         }
     };
 
-    let prefix_lower = prefix_filter.map(|p| p.to_ascii_lowercase());
+    let prefix_lower = prefix_filter.map(|p| p.to_lowercase());
 
     for entry in rd.flatten() {
         let p = entry.path();
         if let Some(ref pref) = prefix_lower {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
             if !name.starts_with(pref.as_str()) {
                 continue;
             }
         }
         if let Some(cut) = cutoff {
-            if let Ok(md) = entry.metadata() {
-                if let Ok(modified) = md.modified() {
-                    if modified > cut {
-                        continue;
-                    }
-                }
+            if !is_entry_older_than_cutoff(&p, cut) {
+                continue;
             }
         }
 
-        if assert_safe_to_delete(&p).is_err() {
+        if let Err(reason) = assert_safe_to_delete_with_policy(&p, policy) {
+            out.skipped_locked += 1;
+            if out.errors.len() < 12 {
+                out.errors.push(reason);
+            }
             continue;
         }
 
-        match delete_path_safe(&p, mode) {
-            Ok(sub) => {
-                out.items_removed += sub.items_removed;
-                out.bytes_reclaimed += sub.bytes_reclaimed;
-                out.skipped_locked += sub.skipped_locked;
-                out.errors.extend(sub.errors);
-            }
-            Err(e) => out.errors.push(e),
-        }
+        let sub = delete_path_unchecked(&p, mode);
+        out.items_removed += sub.items_removed;
+        out.bytes_reclaimed += sub.bytes_reclaimed;
+        out.skipped_locked += sub.skipped_locked;
+        out.errors.extend(sub.errors);
     }
 
     Ok(out)
@@ -855,8 +1114,90 @@ mod tests {
         set_custom_exclusions(&[excl_child.to_string_lossy().into_owned()]);
         let err_excl = assert_safe_to_delete(&excl_parent).unwrap_err();
         assert!(
-            err_excl.to_ascii_lowercase().contains("important_docs"),
+            err_excl.to_lowercase().contains("important_docs"),
             "unexpected error: {err_excl}"
         );
+    }
+
+    #[test]
+    fn safety_blocks_unc_roots_and_allows_env_example_and_verified_cache_git() {
+        let _excl_guard = lock_custom_exclusions_for_test();
+        assert!(assert_safe_to_delete(Path::new(r"\\fileserver\share")).is_err());
+        assert!(assert_safe_to_delete(Path::new(r"\\fileserver")).is_err());
+        assert!(is_path_protected_shallow(Path::new(r"\\fileserver\share")));
+
+        // Vietnamese Unicode case-insensitive custom exclusion match
+        set_custom_exclusions(&[r"D:\Đồ Án Quan Trọng".into()]);
+        assert!(assert_safe_to_delete(Path::new(r"D:\đồ án quan trọng\report.docx")).is_err());
+        set_custom_exclusions(&[]);
+
+        // `.env.example` / `.env.sample` inside node_modules MUST NOT block deletion
+        let tmp = tempfile::tempdir().unwrap();
+        let nm = tmp.path().join("node_modules").join("dotenv");
+        fs::create_dir_all(&nm).unwrap();
+        fs::write(nm.join(".env.example"), "PORT=3000").unwrap();
+        assert!(assert_safe_to_delete(&tmp.path().join("node_modules")).is_ok());
+
+        // Verified cache policy allows cleaning Cargo git checkouts containing `.git`
+        let cargo_git = tmp.path().join("checkouts").join("crate-abc");
+        fs::create_dir_all(cargo_git.join(".git")).unwrap();
+        fs::write(cargo_git.join("Cargo.toml"), "[package]").unwrap();
+        assert!(assert_safe_to_delete(&cargo_git).is_err());
+        let out = clean_directory_contents_with_policy(
+            &tmp.path().join("checkouts"),
+            DeleteMode::Permanent,
+            None,
+            None,
+            DeleteSafetyPolicy::VerifiedCacheOrArtifact,
+        )
+        .unwrap();
+        assert!(out.items_removed >= 1);
+        assert!(!cargo_git.exists());
+    }
+
+    #[test]
+    fn permanent_delete_clears_readonly_subdirectories_like_gomodcache() {
+        let _excl_guard = lock_custom_exclusions_for_test();
+        let tmp = tempfile::tempdir().unwrap();
+        let ro_sub = tmp.path().join("mod").join("pkg@v1.0.0");
+        fs::create_dir_all(&ro_sub).unwrap();
+        let ro_file = ro_sub.join("go.mod");
+        fs::write(&ro_file, "module example.com/pkg").unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+            };
+            for target in [&ro_file, &ro_sub] {
+                let w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+                unsafe {
+                    let a = GetFileAttributesW(w.as_ptr());
+                    SetFileAttributesW(w.as_ptr(), a | FILE_ATTRIBUTE_READONLY);
+                }
+            }
+        }
+
+        let out = delete_path_safe(&tmp.path().join("mod"), DeleteMode::Permanent).unwrap();
+        assert_eq!(out.skipped_locked, 0, "errors: {:?}", out.errors);
+        assert!(!tmp.path().join("mod").exists());
+    }
+
+    #[test]
+    fn age_cutoff_checks_nested_temp_children_recursively() {
+        let tmp = tempfile::tempdir().unwrap();
+        let active_dir = tmp.path().join("session_app");
+        let deep = active_dir.join("sub");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("fresh.tmp"), b"live").unwrap();
+
+        // Cutoff 1 hour in the past: freshly created nested file must protect the directory
+        let past_cutoff = SystemTime::now() - Duration::from_secs(3600);
+        assert!(!is_entry_older_than_cutoff(&active_dir, past_cutoff));
+
+        // Cutoff 1 hour in the future: everything inside is older than cutoff
+        let future_cutoff = SystemTime::now() + Duration::from_secs(3600);
+        assert!(is_entry_older_than_cutoff(&active_dir, future_cutoff));
     }
 }

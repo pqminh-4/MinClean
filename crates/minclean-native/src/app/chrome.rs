@@ -1,12 +1,10 @@
 use super::{
     format_media_label, AnalyzerViewMode, Message, MinCleanApp, NavTab, PaletteAction,
-    PaletteCommand, PendingConfirm, VizMode, PALETTE_INPUT_ID,
+    PaletteCommand, PendingConfirm, VizMode, PALETTE_INPUT_ID, PALETTE_SCROLL_ID,
 };
 use crate::i18n::{format_bytes, format_count, format_duration};
 use crate::icons;
-use crate::theme::{
-    self, Palette, ThemeMode, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM,
-};
+use crate::theme::{self, Palette, INTER_BOLD, INTER_MEDIUM, INTER_SEMIBOLD, MONO_MEDIUM};
 use crate::views;
 use iced::border;
 use iced::widget::{
@@ -166,15 +164,32 @@ impl MinCleanApp {
                 action: PaletteAction::SetAnalyzerViewMode(AnalyzerViewMode::Folders),
             },
             PaletteCommand {
-                title: match self.theme_mode {
-                    ThemeMode::Dark => l.t(
+                title: l
+                    .t(
+                        "Analyzer: Thống kê Đuôi tệp",
+                        "Analyzer: File Types (Extensions)",
+                    )
+                    .to_string(),
+                subtitle: l
+                    .t(
+                        "Phân bổ dung lượng theo từng phần mở rộng (.mp4, .iso, .dll...)",
+                        "Disk usage breakdown by file extension",
+                    )
+                    .to_string(),
+                shortcut: String::new(),
+                action: PaletteAction::SetAnalyzerViewMode(AnalyzerViewMode::FileTypes),
+            },
+            PaletteCommand {
+                title: if self.theme_mode.is_dark_with_system(self.system_light) {
+                    l.t(
                         "Đổi giao diện Sáng (Warm Porcelain)",
                         "Switch to Warm Porcelain Light Mode",
-                    ),
-                    ThemeMode::Light => l.t(
+                    )
+                } else {
+                    l.t(
                         "Đổi giao diện Tối (Slate Charcoal)",
                         "Switch to Slate Charcoal Dark Mode",
-                    ),
+                    )
                 }
                 .to_string(),
                 subtitle: l
@@ -289,15 +304,15 @@ impl MinCleanApp {
             });
         }
 
-        let q = self.palette_query.trim().to_ascii_lowercase();
+        let q = self.palette_query.trim().to_lowercase();
         if q.is_empty() {
             cmds
         } else {
             cmds.into_iter()
                 .filter(|c| {
-                    c.title.to_ascii_lowercase().contains(&q)
-                        || c.subtitle.to_ascii_lowercase().contains(&q)
-                        || c.shortcut.to_ascii_lowercase().contains(&q)
+                    c.title.to_lowercase().contains(&q)
+                        || c.subtitle.to_lowercase().contains(&q)
+                        || c.shortcut.to_lowercase().contains(&q)
                 })
                 .collect()
         }
@@ -586,14 +601,14 @@ impl MinCleanApp {
             button(
                 row![
                     icons::shield(13.0, p.warm_amber),
-                    text(l.t("Bật MFT Turbo (Admin)", "Enable MFT Turbo (Admin)"))
+                    text(l.t("MFT Admin", "MFT Admin"))
                         .size(11.5)
                         .font(INTER_SEMIBOLD),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .padding([6, 12])
+            .padding([6, 11])
             .style(theme::accent_soft_btn(p, p.warm_amber))
             .on_press(Message::TriggerElevate)
             .into()
@@ -657,13 +672,20 @@ impl MinCleanApp {
         };
 
         let header_content = row![
-            icons::brand_orb(26.0),
-            text("MinClean")
-                .size(15)
-                .font(INTER_BOLD)
-                .color(p.text_primary),
-            space::horizontal().width(Length::Fixed(6.0)),
-            container(drives_strip).max_width(565.0),
+            mouse_area(
+                row![
+                    icons::brand_orb(26.0),
+                    text("MinClean")
+                        .size(15)
+                        .font(INTER_BOLD)
+                        .color(p.text_primary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::TitleBarPress),
+            space::horizontal().width(Length::Fixed(4.0)),
+            container(drives_strip).max_width(480.0),
             tooltip(
                 button(icons::folder(14.0, p.text_secondary))
                     .padding([6, 8])
@@ -757,8 +779,10 @@ impl MinCleanApp {
             layers.push(toast_el);
         }
 
-        // === 5. 8-DIRECTION FRAMELESS WINDOW RESIZE HANDLES ===
-        layers.push(build_frameless_resize_handles(p));
+        // === 5. 8-DIRECTION FRAMELESS WINDOW RESIZE HANDLES (disabled while maximized!) ===
+        if !self.window_maximized {
+            layers.push(build_frameless_resize_handles(p));
+        }
 
         stack(layers)
             .width(Length::Fill)
@@ -837,10 +861,14 @@ impl MinCleanApp {
                         .style(theme::ghost_pill_btn(p))
                         .on_press(Message::CopyPath(path)),
                         space::horizontal(),
-                        button(text("Recycle Bin").size(12).font(INTER_SEMIBOLD))
-                            .padding([8, 14])
-                            .style(theme::accent_soft_btn(p, p.warm_amber))
-                            .on_press(Message::RequestDeleteNode(nid, false)),
+                        button(
+                            text(l.t("Thùng rác", "Recycle Bin"))
+                                .size(12)
+                                .font(INTER_SEMIBOLD),
+                        )
+                        .padding([8, 14])
+                        .style(theme::accent_soft_btn(p, p.warm_amber))
+                        .on_press(Message::RequestDeleteNode(nid, false)),
                         button(
                             text(l.t("Xóa vĩnh viễn", "Permanent"))
                                 .size(12)
@@ -1090,7 +1118,7 @@ impl MinCleanApp {
                 .center_x(Length::Fill),
             );
         } else {
-            for (idx, cmd) in cmds.into_iter().take(18).enumerate() {
+            for (idx, cmd) in cmds.into_iter().enumerate() {
                 let is_sel = idx == selected_idx;
                 let mut row_el = row![column![
                     text(cmd.title)
@@ -1155,6 +1183,7 @@ impl MinCleanApp {
                     .spacing(10)
                     .align_y(Alignment::Center),
                     scrollable(list)
+                        .id(Id::new(PALETTE_SCROLL_ID))
                         .height(Length::Fixed(340.0))
                         .style(theme::scrollable_style(p)),
                 ]
@@ -1296,7 +1325,7 @@ impl MinCleanApp {
                 l.t("Xóa toàn bộ Nhật ký Dọn dẹp?", "Clear Entire Audit Log?")
                     .to_string(),
                 l.t(
-                    "Thao tác này xóa lịch sử thống kê dung lượng đã thu hồi (không ảnh hưởng bản sao lưu .reg).",
+                    "Thao tác này xóa lịch sử hiển thị trong Audit Log (không ảnh hưởng bản sao lưu .reg).",
                     "This removes recorded cleanup history (your .reg backup files stay intact).",
                 )
                 .to_string(),
@@ -1305,13 +1334,75 @@ impl MinCleanApp {
                 false,
                 false,
             ),
+            PendingConfirm::UninstallApp { app, prefer_quiet } => (
+                if *prefer_quiet {
+                    format!(
+                        "{}: {}",
+                        l.t("Xác nhận Gỡ im lặng", "Confirm Quiet Uninstall"),
+                        app.display_name
+                    )
+                } else {
+                    format!(
+                        "{}: {}",
+                        l.t("Xác nhận gỡ ứng dụng Store", "Confirm Store App Removal"),
+                        app.display_name
+                    )
+                },
+                if app.install_location.is_empty() {
+                    app.publisher.clone()
+                } else {
+                    app.install_location.clone()
+                },
+                app.estimated_size_bytes,
+                true,
+                false,
+                false,
+            ),
+            PendingConfirm::BatchUninstallApps { apps } => (
+                format!(
+                    "{} ({} {})",
+                    l.t("Xác nhận Gỡ hàng loạt", "Confirm Batch Uninstall"),
+                    apps.len(),
+                    l.t("ứng dụng", "apps")
+                ),
+                apps.iter()
+                    .take(4)
+                    .map(|a| a.display_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                apps.iter().map(|a| a.estimated_size_bytes).sum(),
+                true,
+                false,
+                false,
+            ),
+            PendingConfirm::DeleteRegBackup { path } => (
+                l.t("Xóa vĩnh viễn bản sao lưu .reg?", "Delete .reg Backup Permanently?")
+                    .to_string(),
+                path.clone(),
+                0,
+                true,
+                false,
+                false,
+            ),
         };
 
         let is_destructive = permanent || only_recycle_bin;
-        let warn_banner = if matches!(confirm, PendingConfirm::ClearAuditLog) {
+        let warn_banner = if matches!(
+            confirm,
+            PendingConfirm::ClearAuditLog | PendingConfirm::DeleteRegBackup { .. }
+        ) {
             l.t(
-                "Không thể hoàn tác thao tác xóa nhật ký",
+                "Thao tác này không thể hoàn tác",
                 "This action cannot be undone",
+            )
+            .to_string()
+        } else if matches!(
+            confirm,
+            PendingConfirm::UninstallApp { .. } | PendingConfirm::BatchUninstallApps { .. }
+        ) {
+            l.t(
+                "Ứng dụng sẽ được gỡ bỏ ngay lập tức không hỏi thêm bước xác nhận ngoài",
+                "Application(s) will be removed immediately via silent/Store uninstaller",
             )
             .to_string()
         } else if only_recycle_bin {
@@ -1457,17 +1548,20 @@ impl MinCleanApp {
         } else {
             p.mint_slate
         };
-        let toast_pill = button(
-            row![
-                icons::shield(14.0, accent),
-                text(t_msg.message.clone()).size(12).color(p.text_primary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        let toast_pill = container(
+            button(
+                row![
+                    icons::shield(14.0, accent),
+                    text(t_msg.message.clone()).size(12).color(p.text_primary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 16])
+            .style(theme::toast_btn_style(p, accent))
+            .on_press(Message::DismissToast),
         )
-        .padding([10, 16])
-        .style(theme::toast_btn_style(p, accent))
-        .on_press(Message::DismissToast);
+        .max_width(520.0);
 
         Some(
             container(toast_pill)
@@ -1541,8 +1635,8 @@ fn build_frameless_resize_handles<'a>(p: Palette) -> Element<'a, Message> {
         resize_edge(
             Direction::NorthEast,
             Interaction::ResizingDiagonallyUp,
-            Length::Fixed(c),
-            Length::Fixed(c),
+            Length::Fixed(6.0),
+            Length::Fixed(6.0),
         ),
     ]
     .width(Length::Fill)

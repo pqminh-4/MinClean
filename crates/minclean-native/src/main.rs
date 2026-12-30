@@ -3,6 +3,7 @@
 mod app;
 mod i18n;
 mod icons;
+mod ipc;
 mod theme;
 mod views;
 mod viz;
@@ -49,6 +50,20 @@ fn load_window_icon() -> Option<window::Icon> {
 }
 
 pub fn main() -> iced::Result {
+    // Single-instance handoff: forward Explorer "Scan with MinClean" into the active window
+    // instead of spawning a second ~150 MB GPU process (skipped during automated --qa-capture).
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let is_qa = raw_args.iter().any(|a| a == "--qa-capture");
+    if !is_qa {
+        let scan_arg = raw_args
+            .windows(2)
+            .find(|w| w[0] == "--scan")
+            .map(|w| w[1].as_str());
+        if ipc::try_handoff_to_existing_instance(scan_arg) {
+            return Ok(());
+        }
+    }
+
     iced::application(MinCleanApp::boot, MinCleanApp::update, MinCleanApp::view)
         .title(MinCleanApp::title)
         .theme(MinCleanApp::theme)
@@ -61,10 +76,11 @@ pub fn main() -> iced::Result {
         .font(theme::FONT_MONO_MEDIUM)
         .default_font(theme::INTER)
         .window(window::Settings {
-            size: Size::new(1360.0, 840.0),
-            min_size: Some(Size::new(1040.0, 660.0)),
+            size: Size::new(1180.0, 700.0),
+            min_size: Some(Size::new(920.0, 580.0)),
             decorations: false,
             resizable: true,
+            exit_on_close_request: false,
             position: window::Position::Centered,
             icon: load_window_icon(),
             ..Default::default()

@@ -401,4 +401,138 @@ mod tests {
 
         let _ = srv.join();
     }
+
+    #[test]
+    fn follows_github_style_302_redirects_with_sas_ampersand_queries() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let sk = SigningKey::from_bytes(&[19u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+
+        let payload_bytes = vec![0x5Au8; 64 * 1024];
+        let good_hash = blake3::hash(&payload_bytes).to_hex().to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+
+        let manifest = UpdateManifest {
+            schema_version: 1,
+            version: "0.8.0".to_string(),
+            published_at: "2026-12-30T12:00:00Z".to_string(),
+            release_url: "https://github.com/pqminh-4/MinClean/releases/tag/v0.8.0".to_string(),
+            notes_vi: "Kiểm thử redirect".to_string(),
+            notes_en: "Redirect test".to_string(),
+            artifacts: ManifestArtifacts {
+                windows_x64_nsis: ArtifactSpec {
+                    url: format!("{base}/releases/download/v0.8.0/setup.exe"),
+                    blake3: good_hash.clone(),
+                    size_bytes: payload_bytes.len() as u64,
+                },
+                windows_x64_portable: ArtifactSpec {
+                    url: format!("{base}/releases/download/v0.8.0/MinClean.exe"),
+                    blake3: good_hash.clone(),
+                    size_bytes: payload_bytes.len() as u64,
+                },
+            },
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let sig_b64 =
+            base64::engine::general_purpose::STANDARD.encode(sk.sign(&manifest_bytes).to_bytes());
+
+        let m_clone = manifest_bytes.clone();
+        let s_clone = sig_b64.as_bytes().to_vec();
+        let p_clone = payload_bytes.clone();
+        let base_srv = base.clone();
+
+        let srv = thread::spawn(move || {
+            for _ in 0..7 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let req_path = req_str
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+
+                let resp = match req_path {
+                    "/releases/latest/download/latest.json" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {base_srv}/releases/download/v0.8.0/latest.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .into_bytes(),
+                    "/releases/download/v0.8.0/latest.json" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {base_srv}/cdn/latest.json?sp=r&sv=2018-11-09&sr=b&sig=abc%2B123&jwt=tok.en\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .into_bytes(),
+                    "/releases/latest/download/latest.json.sig" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {base_srv}/cdn/latest.json.sig?sp=r&sv=2018-11-09&sig=sig1&jwt=tok2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .into_bytes(),
+                    "/releases/download/v0.8.0/MinClean.exe" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {base_srv}/cdn/MinClean.exe?sp=r&sv=2018-11-09&se=2026&sig=xyz&jwt=tok3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .into_bytes(),
+                    p if p.starts_with("/cdn/latest.json?") => {
+                        let mut h = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            m_clone.len()
+                        )
+                        .into_bytes();
+                        h.extend_from_slice(&m_clone);
+                        h
+                    }
+                    p if p.starts_with("/cdn/latest.json.sig?") => {
+                        let mut h = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            s_clone.len()
+                        )
+                        .into_bytes();
+                        h.extend_from_slice(&s_clone);
+                        h
+                    }
+                    p if p.starts_with("/cdn/MinClean.exe?") => {
+                        let mut h = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p_clone.len()
+                        )
+                        .into_bytes();
+                        h.extend_from_slice(&p_clone);
+                        h
+                    }
+                    _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec(),
+                };
+                let _ = stream.write_all(&resp);
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let info = check_for_updates_from(
+            &format!("{base}/releases/latest/download/latest.json"),
+            &format!("{base}/releases/latest/download/latest.json.sig"),
+            "0.7.0",
+            &pk,
+            InstallKind::Portable {
+                exe_path: tmp.path().join("MinClean.exe"),
+            },
+            true,
+        )
+        .unwrap()
+        .expect("Expected 0.8.0 update through 302 SAS redirects");
+        assert_eq!(info.version, "0.8.0");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dest = tmp.path().join("downloaded.exe");
+        let verified =
+            download_update_artifact(&info.artifact, &dest, &cancel, true, |_| {}).unwrap();
+        assert!(verified.exists());
+        let _ = srv.join();
+    }
 }

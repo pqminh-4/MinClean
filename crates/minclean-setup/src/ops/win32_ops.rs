@@ -22,6 +22,7 @@ pub struct ExistingInstall {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStage {
+    ClosingRunning,
     Extracting,
     WritingFiles,
     RegisteringWindows,
@@ -395,51 +396,114 @@ fn reg_write_dword(
 }
 
 #[cfg(windows)]
-fn reg_delete_tree(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) {
+fn reg_delete_tree(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    };
     use windows_sys::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW};
     let sub_w = wide_null(subkey);
-    unsafe {
-        let _ = RegDeleteTreeW(root, sub_w.as_ptr());
-        let _ = RegDeleteKeyW(root, sub_w.as_ptr());
+    let rc1 = unsafe { RegDeleteTreeW(root, sub_w.as_ptr()) };
+    let rc2 = unsafe { RegDeleteKeyW(root, sub_w.as_ptr()) };
+    let ok =
+        |rc: u32| rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND;
+    if ok(rc1) || ok(rc2) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed removing Registry key {subkey} (codes {rc1}/{rc2})"
+        ))
     }
+}
+
+fn norm_path_key(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// Detects an installation strictly inside a single Registry scope (`CurrentUser` or `AllUsers`).
+pub fn detect_install_in_scope(scope: InstallScope) -> Option<ExistingInstall> {
+    #[cfg(windows)]
+    {
+        let root = scope_hkey(scope);
+        if let Some(dir_str) = reg_read_string(root, r"Software\MinClean", "InstallDir") {
+            let dir = PathBuf::from(dir_str);
+            let version = reg_read_string(
+                root,
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean",
+                "DisplayVersion",
+            );
+            let desktop = reg_read_dword(root, r"Software\MinClean", "CreateDesktopShortcut")
+                .map(|v| v != 0)
+                .unwrap_or(true);
+            let startmenu = reg_read_dword(root, r"Software\MinClean", "CreateStartMenuShortcut")
+                .map(|v| v != 0)
+                .unwrap_or(true);
+            let ctx = reg_read_dword(root, r"Software\MinClean", "RegisterContextMenu")
+                .map(|v| v != 0)
+                .unwrap_or(true);
+            return Some(ExistingInstall {
+                scope,
+                install_dir: dir,
+                version,
+                desktop_shortcut: desktop,
+                start_menu_shortcut: startmenu,
+                context_menu: ctx,
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = scope;
+    None
+}
+
+/// Pure helper selecting the matching install record for a running `Uninstall.exe` directory.
+fn select_install_for_uninstaller_dir(
+    uninstaller_dir: Option<&Path>,
+    hkcu: Option<ExistingInstall>,
+    hklm: Option<ExistingInstall>,
+) -> Option<ExistingInstall> {
+    if let Some(dir) = uninstaller_dir {
+        let dir_key = norm_path_key(dir);
+        if let Some(ref m) = hklm {
+            if norm_path_key(&m.install_dir) == dir_key {
+                return hklm;
+            }
+        }
+        if let Some(ref u) = hkcu {
+            if norm_path_key(&u.install_dir) == dir_key {
+                return hkcu;
+            }
+        }
+    }
+    hkcu.or(hklm)
+}
+
+/// Detects the exact installation that owns `current_exe` (`Uninstall.exe`) by matching its parent
+/// folder against both `HKLM` and `HKCU` first — preventing `Program Files\MinClean\Uninstall.exe`
+/// from ever removing a stale `HKCU` install instead.
+pub fn detect_existing_install_for_uninstaller(current_exe: &Path) -> Option<ExistingInstall> {
+    let hkcu = detect_install_in_scope(InstallScope::CurrentUser);
+    let hklm = detect_install_in_scope(InstallScope::AllUsers);
+    if let Some(found) = select_install_for_uninstaller_dir(current_exe.parent(), hkcu, hklm) {
+        return Some(found);
+    }
+    detect_existing_install(None)
 }
 
 /// Detects an existing MinClean installation in HKCU or HKLM (or in the directory of `Uninstall.exe`).
 pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<ExistingInstall> {
-    #[cfg(windows)]
-    {
-        let order = match preferred_scope {
-            Some(InstallScope::AllUsers) => [InstallScope::AllUsers, InstallScope::CurrentUser],
-            _ => [InstallScope::CurrentUser, InstallScope::AllUsers],
-        };
-        for scope in order {
-            let root = scope_hkey(scope);
-            if let Some(dir_str) = reg_read_string(root, r"Software\MinClean", "InstallDir") {
-                let dir = PathBuf::from(dir_str);
-                let version = reg_read_string(
-                    root,
-                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean",
-                    "DisplayVersion",
-                );
-                let desktop = reg_read_dword(root, r"Software\MinClean", "CreateDesktopShortcut")
-                    .map(|v| v != 0)
-                    .unwrap_or(true);
-                let startmenu =
-                    reg_read_dword(root, r"Software\MinClean", "CreateStartMenuShortcut")
-                        .map(|v| v != 0)
-                        .unwrap_or(true);
-                let ctx = reg_read_dword(root, r"Software\MinClean", "RegisterContextMenu")
-                    .map(|v| v != 0)
-                    .unwrap_or(true);
-                return Some(ExistingInstall {
-                    scope,
-                    install_dir: dir,
-                    version,
-                    desktop_shortcut: desktop,
-                    start_menu_shortcut: startmenu,
-                    context_menu: ctx,
-                });
-            }
+    let order = match preferred_scope {
+        Some(InstallScope::AllUsers) => [InstallScope::AllUsers, InstallScope::CurrentUser],
+        _ => [InstallScope::CurrentUser, InstallScope::AllUsers],
+    };
+    for scope in order {
+        if let Some(found) = detect_install_in_scope(scope) {
+            return Some(found);
         }
     }
 
@@ -448,12 +512,8 @@ pub fn detect_existing_install(preferred_scope: Option<InstallScope>) -> Option<
         if let Some(parent) = exe.parent() {
             if parent.join("MinClean.exe").exists() {
                 let scope = if let Some(pf) = std::env::var_os("ProgramFiles") {
-                    let pf_low = PathBuf::from(pf).to_string_lossy().to_ascii_lowercase();
-                    if parent
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .starts_with(&pf_low)
-                    {
+                    let pf_low = norm_path_key(&PathBuf::from(pf));
+                    if norm_path_key(parent).starts_with(&pf_low) {
                         InstallScope::AllUsers
                     } else {
                         InstallScope::CurrentUser
@@ -523,7 +583,7 @@ pub fn find_running_minclean_pids(target_exe: &Path) -> Vec<u32> {
     let target_norm = target_exe
         .to_string_lossy()
         .replace('/', "\\")
-        .to_ascii_lowercase();
+        .to_lowercase();
     let self_pid = std::process::id();
     let mut pids = Vec::new();
 
@@ -558,7 +618,7 @@ pub fn find_running_minclean_pids(target_exe: &Path) -> Vec<u32> {
                                 let full = OsString::from_wide(&buf[..len as usize])
                                     .to_string_lossy()
                                     .replace('/', "\\")
-                                    .to_ascii_lowercase();
+                                    .to_lowercase();
                                 matched = full == target_norm;
                             }
                             CloseHandle(h);
@@ -994,7 +1054,7 @@ pub fn register_explorer_context_menu(scope: InstallScope, exe_path: &Path, lang
 pub fn unregister_explorer_context_menu(scope: InstallScope) {
     let root = scope_hkey(scope);
     for key in CTX_KEYS {
-        reg_delete_tree(root, key);
+        let _ = reg_delete_tree(root, key);
     }
 }
 
@@ -1184,13 +1244,13 @@ where
         let exe_str = target_exe.to_string_lossy().into_owned();
         let uninst_str = target_uninst.to_string_lossy().into_owned();
 
-        let _ = reg_write_string(root, r"Software\MinClean", Some("InstallDir"), &dir_str);
-        let _ = reg_write_string(
+        reg_write_string(root, r"Software\MinClean", Some("InstallDir"), &dir_str)?;
+        reg_write_string(
             root,
             r"Software\MinClean",
             Some("InstallScope"),
             opts.scope.as_str(),
-        );
+        )?;
         let _ = reg_write_dword(
             root,
             r"Software\MinClean",
@@ -1212,31 +1272,72 @@ where
 
         let est_kb = ((trailer.uncompressed_size + trailer.payload_offset) / 1024) as u32;
         let uninst_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean";
-        let _ = reg_write_string(root, uninst_key, Some("DisplayName"), "MinClean");
+        reg_write_string(root, uninst_key, Some("DisplayName"), "MinClean")?;
         let _ = reg_write_string(root, uninst_key, Some("Publisher"), "MinClean");
-        let _ = reg_write_string(root, uninst_key, Some("DisplayVersion"), &trailer.version);
-        let _ = reg_write_string(root, uninst_key, Some("InstallLocation"), &dir_str);
+        reg_write_string(root, uninst_key, Some("DisplayVersion"), &trailer.version)?;
+        reg_write_string(root, uninst_key, Some("InstallLocation"), &dir_str)?;
         let _ = reg_write_string(
             root,
             uninst_key,
             Some("DisplayIcon"),
             &format!("{exe_str},0"),
         );
-        let _ = reg_write_string(
+        reg_write_string(
             root,
             uninst_key,
             Some("UninstallString"),
             &format!("\"{uninst_str}\""),
-        );
-        let _ = reg_write_string(
+        )?;
+        reg_write_string(
             root,
             uninst_key,
             Some("QuietUninstallString"),
             &format!("\"{uninst_str}\" /S"),
-        );
+        )?;
         let _ = reg_write_dword(root, uninst_key, "EstimatedSize", est_kb);
         let _ = reg_write_dword(root, uninst_key, "NoModify", 1);
         let _ = reg_write_dword(root, uninst_key, "NoRepair", 1);
+    }
+
+    // Clean up any opposite-scope installation (Just Me <-> All Users) so Windows never gets
+    // duplicate Apps & Features entries or duplicate Explorer context menu items.
+    let opposite_scope = match opts.scope {
+        InstallScope::CurrentUser => InstallScope::AllUsers,
+        InstallScope::AllUsers => InstallScope::CurrentUser,
+    };
+    if let Some(prev_other) = detect_install_in_scope(opposite_scope) {
+        if !dir_requires_elevation(prev_other.scope, &prev_other.install_dir) {
+            let same_dir =
+                norm_path_key(&prev_other.install_dir) == norm_path_key(&opts.install_dir);
+            if let Some(desk) = desktop_dir(prev_other.scope) {
+                let _ = fs::remove_file(desk.join("MinClean.lnk"));
+            }
+            if let Some(sm) = start_menu_programs_dir(prev_other.scope) {
+                let _ = fs::remove_dir_all(sm.join("MinClean"));
+            }
+            unregister_explorer_context_menu(prev_other.scope);
+            #[cfg(windows)]
+            {
+                let old_root = scope_hkey(prev_other.scope);
+                let _ = reg_delete_tree(
+                    old_root,
+                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean",
+                );
+                let _ = reg_delete_tree(old_root, r"Software\MinClean");
+            }
+            if !same_dir {
+                let old_exe = prev_other.install_dir.join("MinClean.exe");
+                if !find_running_minclean_pids(&old_exe).is_empty() {
+                    let _ = close_running_minclean(&old_exe);
+                }
+                let _ = fs::remove_file(&old_exe);
+                let _ = fs::remove_file(prev_other.install_dir.join("Uninstall.exe"));
+                let _ = fs::remove_file(prev_other.install_dir.join("MinClean.exe.old"));
+                let _ = fs::remove_file(prev_other.install_dir.join("MinClean.exe.bak"));
+                let _ = fs::remove_file(prev_other.install_dir.join("Uninstall.exe.bak"));
+                let _ = fs::remove_dir(&prev_other.install_dir);
+            }
+        }
     }
 
     // Desktop shortcut
@@ -1313,13 +1414,14 @@ pub fn launch_installed_app(install_dir: &Path) -> Result<(), String> {
 
 /// Copies the running `Uninstall.exe` to `%TEMP%` and spawns it in `--uninstall-worker` mode
 /// so `$INSTDIR\Uninstall.exe` can be deleted cleanly without a file lock.
+/// Returns the spawned child handle so silent `/S` uninstall can wait and propagate its exit code.
 pub fn spawn_self_deleting_uninstall_worker(
     install_dir: &Path,
     scope: InstallScope,
     purge_data: bool,
     silent: bool,
     lang: Lang,
-) -> Result<(), String> {
+) -> Result<std::process::Child, String> {
     let cur_exe = std::env::current_exe().map_err(|e| format!("Cannot locate uninstaller: {e}"))?;
     let temp_exe = std::env::temp_dir().join(format!("MinClean_Uninst_{}.exe", std::process::id()));
     fs::copy(&cur_exe, &temp_exe).map_err(|e| format!("Failed staging temp uninstaller: {e}"))?;
@@ -1342,11 +1444,12 @@ pub fn spawn_self_deleting_uninstall_worker(
     Command::new(&temp_exe)
         .args(&args)
         .spawn()
-        .map_err(|e| format!("Failed starting uninstall worker: {e}"))?;
-    Ok(())
+        .map_err(|e| format!("Failed starting uninstall worker: {e}"))
 }
 
 /// Executes the actual file, shortcut, context menu, and Registry removal (runs from temp copy).
+/// Note: caller MUST invoke `schedule_temp_self_delete_on_exit()` right before process exit so
+/// the temp worker `.exe` is not still locked by an open GUI window!
 pub fn execute_uninstall_worker(
     install_dir: &Path,
     scope: InstallScope,
@@ -1362,8 +1465,11 @@ pub fn execute_uninstall_worker(
     }
 
     let target_exe = install_dir.join("MinClean.exe");
-    if !find_running_minclean_pids(&target_exe).is_empty() {
-        let _ = close_running_minclean(&target_exe);
+    if !find_running_minclean_pids(&target_exe).is_empty() && !close_running_minclean(&target_exe) {
+        return Err(
+            "MinClean.exe is still running (may be elevated as Administrator). Close it and retry."
+                .to_string(),
+        );
     }
 
     // Remove shortcuts
@@ -1374,7 +1480,7 @@ pub fn execute_uninstall_worker(
         let _ = fs::remove_dir_all(sm.join("MinClean"));
     }
 
-    // Remove Explorer Context Menu & Registry entries
+    // Remove Explorer Context Menu & Registry entries (fail clearly if required keys cannot be removed)
     unregister_explorer_context_menu(scope);
     #[cfg(windows)]
     {
@@ -1382,13 +1488,18 @@ pub fn execute_uninstall_worker(
         reg_delete_tree(
             root,
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinClean",
-        );
-        reg_delete_tree(root, r"Software\MinClean");
+        )?;
+        reg_delete_tree(root, r"Software\MinClean")?;
     }
 
     // Remove binaries & empty install directory
-    let _ = fs::remove_file(&target_exe);
-    let _ = fs::remove_file(&target_uninst);
+    if target_exe.exists() {
+        fs::remove_file(&target_exe)
+            .map_err(|e| format!("Failed removing {}: {e}", target_exe.display()))?;
+    }
+    if target_uninst.exists() {
+        let _ = fs::remove_file(&target_uninst);
+    }
     let _ = fs::remove_file(install_dir.join("MinClean.exe.old"));
     let _ = fs::remove_file(install_dir.join("MinClean.exe.bak"));
     let _ = fs::remove_file(install_dir.join("Uninstall.exe.bak"));
@@ -1402,19 +1513,21 @@ pub fn execute_uninstall_worker(
         }
     }
 
-    // Schedule self-deletion of the temporary uninstaller executable
-    schedule_temp_self_delete();
     Ok(())
 }
 
+/// Schedules safe deletion of the running temp uninstaller copy right as the process exits.
+/// Passes the path strictly through environment variables (`MINCLEAN_SELF_DEL`, `MINCLEAN_WAIT_PID`)
+/// so special characters (`&`, `|`, `^`, quotes) in user profile paths can NEVER inject commands.
 #[cfg(windows)]
-fn schedule_temp_self_delete() {
+pub fn schedule_temp_self_delete_on_exit() {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     if let Ok(cur) = std::env::current_exe() {
+        // Belt-and-suspenders reboot cleanup when elevated
         let cur_w = wide_path(&cur);
         unsafe {
             let _ = MoveFileExW(
@@ -1423,17 +1536,48 @@ fn schedule_temp_self_delete() {
                 MOVEFILE_DELAY_UNTIL_REBOOT,
             );
         }
-        let path_str = cur.to_string_lossy().replace('"', "");
-        let cmd_str = format!("ping -n 2 127.0.0.1 >nul & del /f /q \"{path_str}\"");
-        let _ = Command::new("cmd.exe")
-            .args(["/C", &cmd_str])
+
+        let pid = std::process::id().to_string();
+        let ps_script = concat!(
+            "$p=[int]$env:MINCLEAN_WAIT_PID;",
+            "$t=$env:MINCLEAN_SELF_DEL;",
+            "for($i=0;$i -lt 40;$i++){",
+            "if(-not (Get-Process -Id $p -ErrorAction SilentlyContinue)){break}",
+            "Start-Sleep -Milliseconds 250}",
+            "for($j=0;$j -lt 10;$j++){",
+            "Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue;",
+            "if(-not (Test-Path -LiteralPath $t)){break}",
+            "Start-Sleep -Milliseconds 250}"
+        );
+
+        let ps_ok = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                ps_script,
+            ])
+            .env("MINCLEAN_SELF_DEL", &cur)
+            .env("MINCLEAN_WAIT_PID", &pid)
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+            .spawn()
+            .is_ok();
+
+        if !ps_ok {
+            // Safe cmd.exe fallback using raw_arg + env var expansion (zero path interpolation!)
+            let _ = Command::new("cmd.exe")
+                .raw_arg(r#"/C for /L %i in (1,1,20) do (del /f /q "%MINCLEAN_SELF_DEL%" 2>nul && exit /b 0 || ping -n 2 127.0.0.1 >nul)"#)
+                .env("MINCLEAN_SELF_DEL", &cur)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
     }
 }
 
 #[cfg(not(windows))]
-fn schedule_temp_self_delete() {}
+pub fn schedule_temp_self_delete_on_exit() {}
 
 /// Detects whether Windows Apps are configured to Light Theme (`AppsUseLightTheme == 1`).
 #[cfg(windows)]
@@ -1498,5 +1642,43 @@ mod tests {
         assert!(err.contains("rolled back"));
         assert_eq!(fs::read(&target).unwrap(), b"v2-binary");
         assert!(!tmp.path().join("MinClean.exe.bak").exists());
+    }
+
+    #[test]
+    fn uninstaller_matches_exact_install_dir_before_hkcu_fallback() {
+        let hkcu = ExistingInstall {
+            scope: InstallScope::CurrentUser,
+            install_dir: PathBuf::from(r"C:\Users\Đức\AppData\Local\MinCleanApp"),
+            version: Some("0.7.0".into()),
+            desktop_shortcut: true,
+            start_menu_shortcut: true,
+            context_menu: true,
+        };
+        let hklm = ExistingInstall {
+            scope: InstallScope::AllUsers,
+            install_dir: PathBuf::from(r"C:\Program Files\MinClean"),
+            version: Some("0.7.0".into()),
+            desktop_shortcut: true,
+            start_menu_shortcut: true,
+            context_menu: true,
+        };
+
+        // Running from Program Files must resolve to HKLM even when HKCU also exists!
+        let picked_pf = select_install_for_uninstaller_dir(
+            Some(Path::new(r"c:\program files\minclean")),
+            Some(hkcu.clone()),
+            Some(hklm.clone()),
+        )
+        .unwrap();
+        assert_eq!(picked_pf.scope, InstallScope::AllUsers);
+
+        // Running from Vietnamese Unicode user dir must match HKCU case-insensitively
+        let picked_vn = select_install_for_uninstaller_dir(
+            Some(Path::new(r"C:\Users\đức\AppData\Local\MinCleanApp")),
+            Some(hkcu),
+            Some(hklm),
+        )
+        .unwrap();
+        assert_eq!(picked_vn.scope, InstallScope::CurrentUser);
     }
 }

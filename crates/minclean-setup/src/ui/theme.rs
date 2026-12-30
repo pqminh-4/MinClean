@@ -55,14 +55,14 @@ impl SetupPalette {
         border_soft: [255, 255, 255, 38],
         specular_top: [255, 255, 255, 42],
         text_primary: [241, 245, 243, 255],
-        text_secondary: [158, 171, 165, 255],
-        text_muted: [110, 124, 119, 255],
+        text_secondary: [164, 177, 171, 255],
+        text_muted: [135, 150, 144, 255],
         text_on_cta: [244, 250, 247, 255],
         text_dark: [20, 16, 6, 255],
-        sage_jade: [34, 163, 116, 255],
-        sage_jade_deep: [25, 135, 95, 255],
-        sage_jade_hover_top: [41, 180, 130, 255],
-        sage_jade_hover_bot: [30, 151, 107, 255],
+        sage_jade: [22, 128, 90, 255],
+        sage_jade_deep: [17, 106, 74, 255],
+        sage_jade_hover_top: [26, 143, 101, 255],
+        sage_jade_hover_bot: [20, 118, 83, 255],
         mint_slate: [91, 155, 150, 255],
         soft_violet: [142, 138, 240, 255],
         warm_amber: [226, 164, 72, 255],
@@ -88,18 +88,18 @@ impl SetupPalette {
         border_soft: [20, 38, 33, 48],
         specular_top: [255, 255, 255, 190],
         text_primary: [22, 32, 29, 255],   // #16201D
-        text_secondary: [74, 91, 85, 255], // #4A5B55
-        text_muted: [109, 126, 120, 255],  // #6D7E78
+        text_secondary: [68, 84, 78, 255], // #44544E
+        text_muted: [86, 103, 97, 255],    // #566761 (WCAG AA >= 5.5:1 on Warm Porcelain)
         text_on_cta: [246, 252, 249, 255],
         text_dark: [26, 20, 8, 255],
-        sage_jade: [23, 133, 93, 255],      // #17855D
-        sage_jade_deep: [18, 110, 76, 255], // #126E4C
-        sage_jade_hover_top: [29, 153, 108, 255],
-        sage_jade_hover_bot: [22, 126, 88, 255],
-        mint_slate: [52, 110, 106, 255], // #346E6A
-        soft_violet: [94, 90, 200, 255], // #5E5AC8
-        warm_amber: [182, 114, 22, 255], // #B67216
-        muted_coral: [200, 67, 86, 255], // #C84356
+        sage_jade: [18, 115, 79, 255],     // #12734F (WCAG AA >= 5.5:1)
+        sage_jade_deep: [14, 96, 66, 255], // #0E6042
+        sage_jade_hover_top: [22, 130, 90, 255],
+        sage_jade_hover_bot: [17, 108, 75, 255],
+        mint_slate: [44, 98, 94, 255],
+        soft_violet: [82, 78, 186, 255],
+        warm_amber: [148, 89, 6, 255],   // #945906 (WCAG AA >= 5.2:1)
+        muted_coral: [192, 54, 73, 255], // #C03649 (WCAG AA >= 5.1:1 with white)
         dot_pending: [185, 194, 190, 255],
     };
 

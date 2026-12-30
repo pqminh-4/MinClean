@@ -86,8 +86,9 @@ impl MinCleanApp {
                     }
                     Err(err) => {
                         if manual {
+                            let friendly = crate::i18n::localize_core_error(self.lang, &err);
                             let msg = format!(
-                                "{}: {err}",
+                                "{}: {friendly}",
                                 self.lang
                                     .t("Không thể kiểm tra cập nhật", "Update check failed")
                             );
@@ -230,14 +231,16 @@ impl MinCleanApp {
                         match updater::apply_verified_update(&kind, &verified_path) {
                             Ok(()) => std::process::exit(0),
                             Err(e) => {
-                                self.update_error = Some(e);
+                                self.update_error =
+                                    Some(crate::i18n::localize_core_error(self.lang, &e));
                                 Task::none()
                             }
                         }
                     }
                     Err(e) => {
                         if !e.contains("cancelled") {
-                            self.update_error = Some(e);
+                            self.update_error =
+                                Some(crate::i18n::localize_core_error(self.lang, &e));
                         }
                         Task::none()
                     }

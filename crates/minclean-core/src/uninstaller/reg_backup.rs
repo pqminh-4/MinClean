@@ -24,11 +24,25 @@ pub struct RegBackupInfo {
 /// Hardcoded Registry Safety Blocklist — refuses to ever touch root OS, security/SAM/SYSTEM hives,
 /// or top-level Uninstall keys.
 pub fn assert_safe_registry_key(key_path: &str) -> Result<(), String> {
-    let raw_norm = key_path
+    let replaced = key_path
         .trim()
         .replace('/', "\\")
         .trim_end_matches('\\')
-        .to_ascii_lowercase();
+        .to_lowercase();
+    // Collapse repeated `\\` separators so paths like `HKLM\\SYSTEM` cannot bypass prefix rules
+    let mut raw_norm = String::with_capacity(replaced.len());
+    let mut prev_slash = false;
+    for ch in replaced.chars() {
+        if ch == '\\' {
+            if !prev_slash {
+                raw_norm.push(ch);
+            }
+            prev_slash = true;
+        } else {
+            raw_norm.push(ch);
+            prev_slash = false;
+        }
+    }
 
     if raw_norm.is_empty() {
         return Err("Refusing to touch empty Registry key path".to_string());
@@ -293,6 +307,7 @@ mod tests {
     #[test]
     fn safety_blocks_critical_registry_subtrees() {
         assert!(assert_safe_registry_key("HKLM\\SYSTEM\\CurrentControlSet\\Services").is_err());
+        assert!(assert_safe_registry_key("HKLM\\\\SYSTEM\\\\CurrentControlSet").is_err());
         assert!(assert_safe_registry_key(
             "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services"
         )

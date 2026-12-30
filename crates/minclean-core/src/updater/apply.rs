@@ -104,7 +104,7 @@ fn norm_dir(p: &Path) -> String {
     p.to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')
-        .to_ascii_lowercase()
+        .to_lowercase()
 }
 
 fn classify_install_kind(
@@ -404,7 +404,12 @@ pub fn cleanup_stale_update_artifacts() {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.is_file() {
-                let _ = fs::remove_file(p);
+                for _ in 0..5 {
+                    if fs::remove_file(&p).is_ok() || !p.exists() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
             }
         }
     }

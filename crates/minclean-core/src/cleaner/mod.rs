@@ -7,8 +7,9 @@ pub use dev_artifacts::{
     scan_global_dev_caches, DevArtifactDto, GlobalDevCacheDto,
 };
 pub use safety::{
-    assert_safe_to_delete, delete_path_safe, protected_rules_summary, set_custom_exclusions,
-    CleanOutcome, DeleteMode,
+    assert_safe_to_delete, assert_safe_to_delete_with_policy, delete_path_safe,
+    delete_path_safe_with_policy, protected_rules_summary, set_custom_exclusions, CleanOutcome,
+    DeleteMode, DeleteSafetyPolicy,
 };
 pub use system_rules::{
     clean_system_targets, scan_system_cleaner_targets, CleanerCategory, CleanerTargetDto,

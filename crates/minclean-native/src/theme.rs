@@ -48,18 +48,25 @@ pub const MONO_MEDIUM: Font = Font {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
+    System,
     Dark,
     Light,
 }
 
 impl ThemeMode {
-    pub fn is_dark(self) -> bool {
-        matches!(self, Self::Dark)
+    pub fn is_dark_with_system(self, system_light: bool) -> bool {
+        match self {
+            Self::System => !system_light,
+            Self::Dark => true,
+            Self::Light => false,
+        }
     }
 
     pub fn from_setting(raw: &str) -> Self {
         let lower = raw.trim().to_ascii_lowercase();
-        if lower == "light" || lower.contains("light") {
+        if lower == "system" || lower == "auto" {
+            Self::System
+        } else if lower == "light" || lower.contains("light") {
             Self::Light
         } else {
             Self::Dark
@@ -68,22 +75,25 @@ impl ThemeMode {
 
     pub fn as_setting(self) -> &'static str {
         match self {
+            Self::System => "system",
             Self::Dark => "dark",
             Self::Light => "light",
         }
     }
 
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
+    pub fn toggle_with_system(self, system_light: bool) -> Self {
+        if self.is_dark_with_system(system_light) {
+            Self::Light
+        } else {
+            Self::Dark
         }
     }
 
-    pub fn palette(self) -> Palette {
-        match self {
-            Self::Dark => Palette::DARK,
-            Self::Light => Palette::LIGHT,
+    pub fn palette_with_system(self, system_light: bool) -> Palette {
+        if self.is_dark_with_system(system_light) {
+            Palette::DARK
+        } else {
+            Palette::LIGHT
         }
     }
 }
@@ -171,8 +181,8 @@ impl Palette {
         shadow_card: Color::from_rgba(0.0, 0.0, 0.0, 0.24),
         shadow_heavy: Color::from_rgba(0.0, 0.0, 0.0, 0.56),
         text_primary: Color::from_rgb8(0xF1, 0xF5, 0xF3),
-        text_secondary: Color::from_rgb8(0x9E, 0xAB, 0xA5),
-        text_muted: Color::from_rgb8(0x6E, 0x7C, 0x77),
+        text_secondary: Color::from_rgb8(0xA4, 0xB1, 0xAB),
+        text_muted: Color::from_rgb8(0x87, 0x96, 0x90),
         text_on_cta: Color::from_rgb8(0xF4, 0xFA, 0xF7),
         sage_jade: Color::from_rgb8(0x22, 0xA3, 0x74),
         sage_jade_deep: Color::from_rgb8(0x19, 0x87, 0x5F),
@@ -219,17 +229,17 @@ impl Palette {
         shadow_card: Color::from_rgba(0.06, 0.12, 0.10, 0.08),
         shadow_heavy: Color::from_rgba(0.06, 0.12, 0.10, 0.22),
         text_primary: Color::from_rgb8(0x16, 0x20, 0x1D),
-        text_secondary: Color::from_rgb8(0x4A, 0x5B, 0x55),
-        text_muted: Color::from_rgb8(0x6D, 0x7E, 0x78),
+        text_secondary: Color::from_rgb8(0x44, 0x54, 0x4E),
+        text_muted: Color::from_rgb8(0x56, 0x67, 0x61),
         text_on_cta: Color::from_rgb8(0xF6, 0xFC, 0xF9),
-        sage_jade: Color::from_rgb8(0x17, 0x85, 0x5D),
-        sage_jade_deep: Color::from_rgb8(0x12, 0x6E, 0x4C),
-        mint_slate: Color::from_rgb8(0x34, 0x6E, 0x6A),
-        soft_violet: Color::from_rgb8(0x5E, 0x5A, 0xC8),
-        warm_amber: Color::from_rgb8(0xB6, 0x72, 0x16),
-        muted_coral: Color::from_rgb8(0xC8, 0x43, 0x56),
-        steel_blue: Color::from_rgb8(0x34, 0x6D, 0xC7),
-        slate_teal: Color::from_rgb8(0x2F, 0x7A, 0x7E),
+        sage_jade: Color::from_rgb8(0x12, 0x73, 0x4F),
+        sage_jade_deep: Color::from_rgb8(0x0E, 0x5E, 0x40),
+        mint_slate: Color::from_rgb8(0x2C, 0x62, 0x5E),
+        soft_violet: Color::from_rgb8(0x52, 0x4E, 0xBA),
+        warm_amber: Color::from_rgb8(0x94, 0x59, 0x06),
+        muted_coral: Color::from_rgb8(0xC0, 0x36, 0x49),
+        steel_blue: Color::from_rgb8(0x2B, 0x60, 0xB5),
+        slate_teal: Color::from_rgb8(0x26, 0x6B, 0x6F),
         canvas_bg: Color::from_rgb8(0xED, 0xEB, 0xE4),
         canvas_container_bg: Color::from_rgba(0.955, 0.952, 0.938, 0.92),
         hub_bg: Color::from_rgba(0.978, 0.976, 0.965, 0.98),
@@ -296,8 +306,8 @@ fn glass_with_top_hairline(specular: Color, top: Color, bottom: Color) -> Backgr
     ))
 }
 
-pub fn studio_theme(mode: ThemeMode) -> Theme {
-    let p = mode.palette();
+pub fn studio_theme(mode: ThemeMode, system_light: bool) -> Theme {
+    let p = mode.palette_with_system(system_light);
     Theme::custom(
         if p.is_dark {
             "MinClean Sage Studio Dark".to_string()
@@ -597,31 +607,38 @@ pub fn accent_soft_btn(
     }
 }
 
-/// Tactile macOS Sequoia Forest Jade Satin Primary CTA (zero neon glow).
+/// Tactile macOS Sequoia Forest Jade Satin Primary CTA (WCAG 2.1 AA >= 4.5:1 in both themes).
 pub fn primary_cta_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let (active_top, active_bot) = if p.is_dark {
+            (
+                Color::from_rgb8(0x16, 0x80, 0x5A),
+                Color::from_rgb8(0x11, 0x6A, 0x4A),
+            )
+        } else {
+            (p.sage_jade, p.sage_jade_deep)
+        };
         let (top, bottom) = match status {
             button::Status::Hovered => (
                 if p.is_dark {
-                    Color::from_rgb8(0x29, 0xB4, 0x82)
+                    Color::from_rgb8(0x1A, 0x8D, 0x64)
                 } else {
-                    Color::from_rgb8(0x1D, 0x99, 0x6C)
+                    Color::from_rgb8(0x15, 0x81, 0x59)
                 },
                 if p.is_dark {
-                    Color::from_rgb8(0x1E, 0x97, 0x6B)
+                    Color::from_rgb8(0x14, 0x75, 0x52)
                 } else {
-                    Color::from_rgb8(0x16, 0x7E, 0x58)
+                    Color::from_rgb8(0x10, 0x6A, 0x49)
                 },
             ),
             button::Status::Pressed => (
-                Color::from_rgb8(0x18, 0x82, 0x5B),
-                Color::from_rgb8(0x12, 0x69, 0x49),
+                Color::from_rgb8(0x12, 0x6E, 0x4D),
+                Color::from_rgb8(0x0D, 0x59, 0x3D),
             ),
-            button::Status::Disabled => (
-                with_alpha(p.sage_jade, 0.40),
-                with_alpha(p.sage_jade_deep, 0.40),
-            ),
-            button::Status::Active => (p.sage_jade, p.sage_jade_deep),
+            button::Status::Disabled => {
+                (with_alpha(active_top, 0.40), with_alpha(active_bot, 0.40))
+            }
+            button::Status::Active => (active_top, active_bot),
         };
         button::Style {
             background: Some(satin_vertical(top, bottom)),
@@ -645,23 +662,23 @@ pub fn danger_cta_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::
     move |_, status| {
         let (top, bottom) = match status {
             button::Status::Hovered => (
-                Color::from_rgb8(0xEB, 0x5C, 0x6E),
-                Color::from_rgb8(0xD4, 0x45, 0x58),
+                Color::from_rgb8(0xD4, 0x42, 0x56),
+                Color::from_rgb8(0xBD, 0x32, 0x45),
             ),
             button::Status::Pressed => (
-                Color::from_rgb8(0xC2, 0x39, 0x4B),
-                Color::from_rgb8(0xAE, 0x30, 0x41),
+                Color::from_rgb8(0xB4, 0x2E, 0x40),
+                Color::from_rgb8(0x9E, 0x24, 0x35),
             ),
             _ => (
                 if p.is_dark {
-                    Color::from_rgb8(0xDC, 0x4E, 0x60)
+                    Color::from_rgb8(0xC9, 0x3B, 0x4E)
                 } else {
-                    Color::from_rgb8(0xD0, 0x42, 0x55)
+                    Color::from_rgb8(0xC2, 0x35, 0x48)
                 },
                 if p.is_dark {
-                    Color::from_rgb8(0xC4, 0x3C, 0x4E)
+                    Color::from_rgb8(0xB0, 0x2E, 0x40)
                 } else {
-                    Color::from_rgb8(0xB6, 0x33, 0x46)
+                    Color::from_rgb8(0xA8, 0x29, 0x3B)
                 },
             ),
         };
@@ -817,5 +834,95 @@ pub fn toast_btn_style(
             blur_radius: 16.0,
         },
         ..Default::default()
+    }
+}
+
+/// Computes relative luminance per WCAG 2.1 for an sRGB color.
+pub fn relative_luminance(c: Color) -> f32 {
+    fn chan(v: f32) -> f32 {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b)
+}
+
+/// Computes WCAG 2.1 contrast ratio (`1.0 ..= 21.0`) between two opaque sRGB colors.
+#[cfg(test)]
+fn contrast_ratio(fg: Color, bg: Color) -> f32 {
+    let l1 = relative_luminance(fg);
+    let l2 = relative_luminance(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let a = fg.a;
+        Color::from_rgb(
+            fg.r * a + bg.r * (1.0 - a),
+            fg.g * a + bg.g * (1.0 - a),
+            fg.b * a + bg.b * (1.0 - a),
+        )
+    }
+
+    #[test]
+    fn dark_and_light_palettes_meet_wcag_aa_contrast() {
+        // Dark Mode checks
+        let d = Palette::DARK;
+        let d_card = composite_over(d.bg_card, d.bg_root);
+        assert!(contrast_ratio(d.text_primary, d.bg_root) >= 12.0);
+        assert!(contrast_ratio(d.text_secondary, d_card) >= 6.0);
+        assert!(
+            contrast_ratio(d.text_muted, d_card) >= 4.5,
+            "dark text_muted on card = {:.2}",
+            contrast_ratio(d.text_muted, d_card)
+        );
+        assert!(
+            contrast_ratio(d.text_on_cta, Color::from_rgb8(0x16, 0x80, 0x5A)) >= 4.5,
+            "dark CTA top = {:.2}",
+            contrast_ratio(d.text_on_cta, Color::from_rgb8(0x16, 0x80, 0x5A))
+        );
+        assert!(
+            contrast_ratio(Color::WHITE, Color::from_rgb8(0xC9, 0x3B, 0x4E)) >= 4.5,
+            "dark danger top = {:.2}",
+            contrast_ratio(Color::WHITE, Color::from_rgb8(0xC9, 0x3B, 0x4E))
+        );
+
+        // Light Mode checks
+        let l = Palette::LIGHT;
+        let l_card = composite_over(l.bg_card, l.bg_root);
+        assert!(contrast_ratio(l.text_primary, l.bg_root) >= 12.0);
+        assert!(contrast_ratio(l.text_secondary, l_card) >= 7.0);
+        assert!(
+            contrast_ratio(l.text_muted, l.bg_root) >= 4.5,
+            "light text_muted on root = {:.2}",
+            contrast_ratio(l.text_muted, l.bg_root)
+        );
+        assert!(
+            contrast_ratio(l.warm_amber, l_card) >= 4.5,
+            "light warm_amber on card = {:.2}",
+            contrast_ratio(l.warm_amber, l_card)
+        );
+        assert!(
+            contrast_ratio(l.sage_jade, l_card) >= 4.5,
+            "light sage_jade on card = {:.2}",
+            contrast_ratio(l.sage_jade, l_card)
+        );
+        assert!(
+            contrast_ratio(l.text_on_cta, l.sage_jade) >= 4.5,
+            "light CTA top = {:.2}",
+            contrast_ratio(l.text_on_cta, l.sage_jade)
+        );
+        assert!(
+            contrast_ratio(Color::WHITE, Color::from_rgb8(0xC2, 0x35, 0x48)) >= 4.5,
+            "light danger top = {:.2}",
+            contrast_ratio(Color::WHITE, Color::from_rgb8(0xC2, 0x35, 0x48))
+        );
     }
 }

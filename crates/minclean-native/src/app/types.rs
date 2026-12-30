@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const PALETTE_INPUT_ID: &str = "minclean_palette_input";
+pub const PALETTE_SCROLL_ID: &str = "minclean_palette_scroll";
 pub const ANALYZER_SEARCH_ID: &str = "minclean_analyzer_search";
 pub const DEV_SEARCH_ID: &str = "minclean_dev_search";
 pub const UNINST_SEARCH_ID: &str = "minclean_uninst_search";
@@ -38,6 +39,7 @@ pub enum VizMode {
 pub enum AnalyzerViewMode {
     Folders,
     LargestFiles,
+    FileTypes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +162,16 @@ pub enum PendingConfirm {
         bytes: u64,
     },
     ClearAuditLog,
+    UninstallApp {
+        app: Box<InstalledAppDto>,
+        prefer_quiet: bool,
+    },
+    BatchUninstallApps {
+        apps: Vec<InstalledAppDto>,
+    },
+    DeleteRegBackup {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -177,8 +189,13 @@ pub enum Message {
     ResizeWindow(window::Direction),
     MinimizeWindow,
     ToggleMaximizeWindow,
+    WindowMaximizedKnown(bool),
     CloseWindow,
+    WindowCloseRequested(window::Id),
     ApplyWin11Chrome(Option<window::Id>),
+    FileDropped(PathBuf),
+    IpcHandoff(Option<String>),
+    KeyTab(bool),
     KeyEscape,
     KeyZoomOut,
     KeyRefresh,
@@ -235,6 +252,8 @@ pub enum Message {
     CloseNodeContext,
     RequestDeleteNode(u32, bool),
     JumpQuickClean,
+    ExportAnalyzerReport(bool), // true = CSV, false = JSON
+    ExportAnalyzerDone(Result<(String, usize), String>),
 
     // Cleaner
     ScanSystemJunk,
@@ -255,6 +274,7 @@ pub enum Message {
     RemoveDevRoot(String),
     ScanDevProjects(bool),
     DevProjectsLoaded(Result<Vec<DevArtifactDto>, String>),
+    RefreshGlobalDevCaches,
     DevGlobalCachesLoaded(Vec<GlobalDevCacheDto>),
     SetDevStaleDays(u64),
     ToggleDevPermanent,
@@ -283,8 +303,13 @@ pub enum Message {
     UninstSearchChanged(String),
     SetUninstSort(UninstSort),
     SetUninstFilter(UninstFilter),
-    LaunchAppUninstall(InstalledAppDto, bool), // (app, prefer_quiet)
+    RequestUninstallApp(InstalledAppDto, bool), // confirms quiet / store uninstalls
+    LaunchAppUninstall(InstalledAppDto, bool),  // (app, prefer_quiet)
     UninstallExited(InstalledAppDto, Result<i32, String>),
+    ToggleUninstBatchSelect(String),
+    ClearUninstBatchSelect,
+    RequestBatchUninstall,
+    ForceUninstallApp(InstalledAppDto),
     ScanAppLeftovers(InstalledAppDto, bool),
     LeftoversLoaded(LeftoverScanReport),
     ToggleLeftoverSelect(String),
@@ -303,6 +328,7 @@ pub enum Message {
 
     // Settings & Audit
     RestoreRegBackup(String),
+    RequestDeleteRegBackup(String),
     DeleteRegBackup(String),
     OpenBackupFolder,
     LoadMoreAudit,

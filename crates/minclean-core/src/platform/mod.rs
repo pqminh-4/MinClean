@@ -50,19 +50,22 @@ pub fn open_in_terminal(path: &str) -> Result<(), String> {
         dir.push('\\');
     }
 
-    // `wt.exe -d` handles drive root safely when passed as `C:\.` if needed, or clean path
-    let wt_dir = if dir.len() == 3 && dir.ends_with(":\\") {
-        format!("{dir}.")
-    } else {
-        dir.clone()
-    };
+    // `wt.exe` interprets unescaped `;` as a subcommand delimiter even inside quotes!
+    // Escape `;` -> `\;` or fall back directly to PowerShell `-LiteralPath` when special chars exist.
+    if !dir.contains(';') && !dir.contains('"') {
+        let wt_dir = if dir.len() == 3 && dir.ends_with(":\\") {
+            format!("{dir}.")
+        } else {
+            dir.clone()
+        };
 
-    if std::process::Command::new("wt.exe")
-        .args(["-d", &wt_dir])
-        .spawn()
-        .is_ok()
-    {
-        return Ok(());
+        if std::process::Command::new("wt.exe")
+            .args(["-d", &wt_dir])
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
     }
     std::process::Command::new("powershell.exe")
         .args([
@@ -151,4 +154,52 @@ pub fn expand_env_strings(raw: &str) -> String {
 #[cfg(not(windows))]
 pub fn expand_env_strings(raw: &str) -> String {
     raw.to_string()
+}
+
+/// Detects whether Windows Apps are configured to Light Theme (`AppsUseLightTheme != 0`).
+#[cfg(windows)]
+pub fn detect_windows_light_theme() -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+    };
+
+    let sub_w: Vec<u16> =
+        OsStr::new(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+    let val_w: Vec<u16> = OsStr::new("AppsUseLightTheme")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != ERROR_SUCCESS {
+        return false;
+    }
+
+    let mut val_type: u32 = 0;
+    let mut val: u32 = 0;
+    let mut byte_len: u32 = 4;
+    let qrc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null(),
+            &mut val_type,
+            &mut val as *mut u32 as *mut u8,
+            &mut byte_len,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    qrc == ERROR_SUCCESS && val_type == REG_DWORD && val != 0
+}
+
+#[cfg(not(windows))]
+pub fn detect_windows_light_theme() -> bool {
+    false
 }

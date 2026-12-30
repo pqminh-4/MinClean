@@ -307,6 +307,25 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                 );
 
                 if w >= 74.0 && h >= 28.0 {
+                    // Composite tile top tint over canvas_bg to ensure WCAG AA contrast on warm_amber & bright tiles
+                    let alpha = if p.is_dark { 0.46 } else { 0.28 };
+                    let blended_bg = Color::from_rgb(
+                        base.r * alpha + p.canvas_bg.r * (1.0 - alpha),
+                        base.g * alpha + p.canvas_bg.g * (1.0 - alpha),
+                        base.b * alpha + p.canvas_bg.b * (1.0 - alpha),
+                    );
+                    let tile_lum = crate::theme::relative_luminance(blended_bg);
+                    let title_col = if tile_lum > 0.34 {
+                        Color::from_rgb8(0x12, 0x1A, 0x18)
+                    } else {
+                        Color::from_rgb8(0xF6, 0xFA, 0xF8)
+                    };
+                    let sub_col = if tile_lum > 0.34 {
+                        Color::from_rgb8(0x28, 0x37, 0x33)
+                    } else {
+                        Color::from_rgb8(0xDC, 0xE6, 0xE2)
+                    };
+
                     let name = self.arena.node_name(r.node_id);
                     let max_chars = ((w - 14.0) / 6.8).max(3.0) as usize;
                     let clipped = if name.chars().count() > max_chars {
@@ -322,7 +341,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                     frame.fill_text(Text {
                         content: clipped,
                         position: Point::new(origin.x + 7.0, origin.y + 7.0),
-                        color: p.text_primary,
+                        color: title_col,
                         size: iced::Pixels(11.0),
                         font: INTER_MEDIUM,
                         ..Text::default()
@@ -337,7 +356,7 @@ impl canvas::Program<TreemapEvent> for StudioTreemap {
                         frame.fill_text(Text {
                             content: format_bytes(sz),
                             position: Point::new(origin.x + 7.0, origin.y + 22.0),
-                            color: p.text_secondary,
+                            color: sub_col,
                             size: iced::Pixels(10.0),
                             font: MONO_MEDIUM,
                             ..Text::default()

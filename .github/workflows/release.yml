@@ -64,6 +64,48 @@ jobs:
       - name: Build MinClean Native, Native Setup & Release Packer (Release)
         run: cargo build --release -p minclean-native -p minclean-setup -p minclean-release
 
+      - name: Check SignPath OSS Authenticode configuration
+        id: signpath_cfg
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:SP_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SP_ORG))
+          "enabled=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          if (-not $enabled) {
+            Write-Host "::warning::SignPath OSS Authenticode secrets (SIGNPATH_API_TOKEN / SIGNPATH_ORGANIZATION_ID) not configured — binaries will remain unsigned for Windows SmartScreen."
+          }
+
+      - name: Upload unsigned MinClean.exe for SignPath Authenticode
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: upload_unsigned_app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-minclean-app
+          path: target/release/MinClean.exe
+          retention-days: 1
+
+      - name: Sign MinClean.exe with SignPath OSS Authenticode
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'minclean' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload_unsigned_app.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-app
+
+      - name: Stage Authenticode-signed MinClean.exe before SFX pack
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path "${{ runner.temp }}\signpath-app" -Filter "MinClean.exe" -Recurse | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not produce signed MinClean.exe" }
+          Copy-Item $signed.FullName "target\release\MinClean.exe" -Force
+
       - name: Pack Pure-Rust Native SFX Installer (LZMA2 + BLAKE3)
         shell: pwsh
         env:
@@ -75,6 +117,38 @@ jobs:
             --payload "target\release\MinClean.exe" `
             --out "target\release\bundle\MinClean_${env:RELEASE_VER}_Native_x64-setup.exe"
           if ($LASTEXITCODE -ne 0) { throw "Pure-Rust SFX installer packaging failed" }
+
+      - name: Upload unsigned SFX Installer for SignPath Authenticode
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: upload_unsigned_setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-minclean-setup
+          path: target/release/bundle/MinClean_${{ steps.ver.outputs.version }}_Native_x64-setup.exe
+          retention-days: 1
+
+      - name: Sign SFX Installer with SignPath OSS Authenticode
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'minclean' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload_unsigned_setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-setup
+
+      - name: Stage Authenticode-signed SFX Installer before Ed25519 manifest signing
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          RELEASE_VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $targetName = "MinClean_${env:RELEASE_VER}_Native_x64-setup.exe"
+          $signed = Get-ChildItem -Path "${{ runner.temp }}\signpath-setup" -Filter $targetName -Recurse | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not produce signed $targetName" }
+          Copy-Item $signed.FullName "target\release\bundle\$targetName" -Force
 
       - name: Sign release manifest (Ed25519 + BLAKE3) and cross-verify against embedded public key
         shell: pwsh

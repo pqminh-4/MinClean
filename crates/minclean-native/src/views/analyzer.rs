@@ -126,6 +126,25 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             ))
             .on_press(Message::SetAnalyzerViewMode(AnalyzerViewMode::LargestFiles)),
             button(
+                text(l.t("Đuôi tệp", "File Types"))
+                    .size(11)
+                    .font(INTER_SEMIBOLD),
+            )
+            .padding([5, 9])
+            .style(theme::drive_pill_btn(
+                p,
+                app.analyzer_view_mode == AnalyzerViewMode::FileTypes,
+            ))
+            .on_press(Message::SetAnalyzerViewMode(AnalyzerViewMode::FileTypes)),
+            button(text("CSV").size(10.5).font(MONO_MEDIUM))
+                .padding([5, 8])
+                .style(theme::ghost_pill_btn(p))
+                .on_press(Message::ExportAnalyzerReport(true)),
+            button(text("JSON").size(10.5).font(MONO_MEDIUM))
+                .padding([5, 8])
+                .style(theme::ghost_pill_btn(p))
+                .on_press(Message::ExportAnalyzerReport(false)),
+            button(
                 row![
                     icons::refresh(12.5, p.sage_jade),
                     text(l.t("Quét lại", "Rescan")).size(11).font(INTER_MEDIUM),
@@ -202,61 +221,124 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .on_press(Message::ToggleUseLogical),
         );
 
-        let filter_lower = app.analyzer_filter.trim().to_ascii_lowercase();
-        let visible: Vec<(usize, u32, u64)> = match app.analyzer_view_mode {
-            AnalyzerViewMode::Folders => {
-                let children = arena.children_of(cur_id);
-                let mut ranked: Vec<(u32, u64)> = children
+        let filter_lower = app.analyzer_filter.trim().to_lowercase();
+        let (total_items, shown_count, list_col) = if app.analyzer_view_mode
+            == AnalyzerViewMode::FileTypes
+        {
+            let exts: Vec<_> = app
+                .cached_extension_stats
+                .iter()
+                .filter(|st| {
+                    filter_lower.is_empty() || st.extension.to_lowercase().contains(&filter_lower)
+                })
+                .collect();
+            let total_ext = exts.len();
+            let shown_ext = total_ext.min(app.analyzer_limit);
+            let mut ext_col = Column::new().spacing(4);
+
+            for st in exts.into_iter().take(app.analyzer_limit) {
+                let pct = (st.total_bytes as f64 / parent_total as f64 * 100.0).clamp(0.0, 100.0);
+                let accent = p.category_color(st.category);
+                let bar_fill = (pct.round() as u16).max(1);
+                let bar_empty = 100u16.saturating_sub(bar_fill).max(1);
+                let ext_label = if st.extension == "(no ext)" {
+                    l.t("(không đuôi)", "(no ext)").to_string()
+                } else {
+                    st.extension.clone()
+                };
+                ext_col = ext_col.push(
+                    container(
+                        column![
+                            row![
+                                container(text(ext_label).size(12).font(MONO_MEDIUM).color(accent))
+                                    .padding([2, 8])
+                                    .style(theme::pill_badge_style(p, accent)),
+                                text(format!(
+                                    "{} {}",
+                                    format_count(st.file_count),
+                                    l.t("tệp", "files")
+                                ))
+                                .size(11.5)
+                                .font(MONO_MEDIUM)
+                                .color(p.text_muted)
+                                .width(Length::Fill),
+                                text(format_bytes(st.total_bytes))
+                                    .size(12.5)
+                                    .font(MONO_MEDIUM)
+                                    .color(p.text_primary),
+                                text(format!("{pct:.1}%"))
+                                    .size(11)
+                                    .font(MONO_MEDIUM)
+                                    .color(p.text_secondary)
+                                    .width(Length::Fixed(48.0)),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                            row![
+                                container(space::horizontal())
+                                    .width(Length::FillPortion(bar_fill))
+                                    .height(Length::Fixed(4.0))
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(accent)),
+                                        border: Border {
+                                            radius: border::Radius::from(999.0),
+                                            ..Default::default()
+                                        },
+                                        ..Default::default()
+                                    }),
+                                container(space::horizontal())
+                                    .width(Length::FillPortion(bar_empty))
+                                    .height(Length::Fixed(4.0))
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(p.bg_track)),
+                                        border: Border {
+                                            radius: border::Radius::from(999.0),
+                                            ..Default::default()
+                                        },
+                                        ..Default::default()
+                                    }),
+                            ],
+                        ]
+                        .spacing(6),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .style(theme::card_style(p)),
+                );
+            }
+            if total_ext > shown_ext {
+                ext_col = ext_col.push(
+                    button(
+                        text(format!(
+                            "{} (+{})",
+                            l.t("Tải thêm đuôi tệp", "Load more extensions"),
+                            total_ext - shown_ext
+                        ))
+                        .size(11.5)
+                        .font(INTER_MEDIUM),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .style(theme::ghost_pill_btn(p))
+                    .on_press(Message::LoadMoreAnalyzer),
+                );
+            }
+            (total_ext, shown_ext, ext_col)
+        } else {
+            let visible: Vec<(usize, u32, u64)> = match app.analyzer_view_mode {
+                AnalyzerViewMode::Folders => app
+                    .cached_folders_order
                     .iter()
                     .copied()
-                    .filter_map(|cid| {
-                        let cn = arena.nodes.get(cid as usize)?;
-                        if cn.is_deleted() {
-                            return None;
-                        }
-                        Some((cid, cn.effective_size(app.use_logical)))
-                    })
-                    .collect();
-                if app.use_logical {
-                    ranked.sort_unstable_by_key(|&(_, sz)| std::cmp::Reverse(sz));
-                }
-
-                let mut items: Vec<(usize, u32, u64)> = ranked
-                    .into_iter()
-                    .enumerate()
-                    .filter(|&(_, (cid, _))| {
+                    .filter(|&(_, cid, _)| {
                         filter_lower.is_empty()
-                            || arena
-                                .node_name(cid)
-                                .to_ascii_lowercase()
-                                .contains(&filter_lower)
+                            || arena.node_name(cid).to_lowercase().contains(&filter_lower)
                     })
-                    .map(|(rank, (cid, sz))| (rank, cid, sz))
-                    .collect();
-
-                match app.analyzer_sort {
-                    AnalyzerSort::Size => {}
-                    AnalyzerSort::Name => {
-                        items.sort_unstable_by(|a, b| {
-                            arena
-                                .node_name(a.1)
-                                .to_ascii_lowercase()
-                                .cmp(&arena.node_name(b.1).to_ascii_lowercase())
-                        });
-                    }
-                    AnalyzerSort::Files => {
-                        items.sort_unstable_by_key(|a| {
-                            let n = &arena.nodes[a.1 as usize];
-                            std::cmp::Reverse(if n.is_dir() { n.desc_files } else { 1 })
-                        });
-                    }
-                }
-                items
-            }
-            AnalyzerViewMode::LargestFiles => {
-                let top_ids = arena.top_largest_files(cur_id, app.use_logical, 500);
-                top_ids
-                    .into_iter()
+                    .collect(),
+                AnalyzerViewMode::LargestFiles => app
+                    .cached_largest_files
+                    .iter()
+                    .copied()
                     .enumerate()
                     .filter_map(|(rank, fid)| {
                         let n = arena.nodes.get(fid as usize)?;
@@ -264,89 +346,117 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             return None;
                         }
                         if !filter_lower.is_empty() {
-                            let name_match = arena
-                                .node_name(fid)
-                                .to_ascii_lowercase()
-                                .contains(&filter_lower);
-                            let path_match = arena
-                                .full_path(fid)
-                                .to_ascii_lowercase()
-                                .contains(&filter_lower);
+                            let name_match =
+                                arena.node_name(fid).to_lowercase().contains(&filter_lower);
+                            let path_match =
+                                arena.full_path(fid).to_lowercase().contains(&filter_lower);
                             if !name_match && !path_match {
                                 return None;
                             }
                         }
                         Some((rank, fid, n.effective_size(app.use_logical)))
                     })
-                    .collect()
-            }
-        };
-
-        let total_items = visible.len();
-        let shown_count = total_items.min(app.analyzer_limit);
-        let mut list_col = Column::new().spacing(2);
-
-        for (rank, cid, sz) in visible.into_iter().take(app.analyzer_limit) {
-            let cn = &arena.nodes[cid as usize];
-            let raw_name = arena.node_name(cid);
-            let display_name = if raw_name.chars().count() > 38 {
-                format!("{}…", raw_name.chars().take(37).collect::<String>())
-            } else {
-                raw_name.to_string()
+                    .collect(),
+                AnalyzerViewMode::FileTypes => Vec::new(),
             };
-            let is_dev = (cn.flags & FLAG_DEV_ARTIFACT) != 0;
-            let is_compressed = (cn.flags & FLAG_COMPRESSED) != 0;
-            let is_sparse = (cn.flags & FLAG_SPARSE) != 0;
-            let hl_count = cn.hardlink_count;
-            let dot_color = if app.analyzer_view_mode == AnalyzerViewMode::LargestFiles {
-                p.category_color(cn.category)
-            } else {
-                branch_color_for_rank(p, rank, is_dev)
-            };
-            let frac = (sz as f32 / parent_total as f32).clamp(0.0, 1.0);
-            let is_hovered = app.hovered_node_id == Some(cid);
-            let is_selected = app.analyzer_selected.contains(&cid);
 
-            let check_box = button(
-                container(if is_selected {
-                    Element::from(icons::check(10.5, p.text_on_cta))
+            let total_items = visible.len();
+            let shown_count = total_items.min(app.analyzer_limit);
+            let mut list_col = Column::new().spacing(2);
+
+            for (rank, cid, sz) in visible.into_iter().take(app.analyzer_limit) {
+                let cn = &arena.nodes[cid as usize];
+                let raw_name = arena.node_name(cid);
+                let display_name = if raw_name.chars().count() > 38 {
+                    format!("{}…", raw_name.chars().take(37).collect::<String>())
                 } else {
-                    space::horizontal().into()
-                })
-                .width(Length::Fixed(16.0))
-                .height(Length::Fixed(16.0))
-                .center_x(Length::Fixed(16.0))
-                .center_y(Length::Fixed(16.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(if is_selected {
-                        p.sage_jade
+                    raw_name.to_string()
+                };
+                let is_dev = (cn.flags & FLAG_DEV_ARTIFACT) != 0;
+                let is_compressed = (cn.flags & FLAG_COMPRESSED) != 0;
+                let is_sparse = (cn.flags & FLAG_SPARSE) != 0;
+                let hl_count = cn.hardlink_count;
+                let dot_color = if app.analyzer_view_mode == AnalyzerViewMode::LargestFiles {
+                    p.category_color(cn.category)
+                } else {
+                    branch_color_for_rank(p, rank, is_dev)
+                };
+                let frac = (sz as f32 / parent_total as f32).clamp(0.0, 1.0);
+                let is_hovered = app.hovered_node_id == Some(cid);
+                let is_selected = app.analyzer_selected.contains(&cid);
+
+                let check_box = button(
+                    container(if is_selected {
+                        Element::from(icons::check(10.5, p.text_on_cta))
                     } else {
-                        p.bg_pill_idle
-                    })),
-                    border: Border {
-                        color: if is_selected {
+                        space::horizontal().into()
+                    })
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(16.0))
+                    .center_x(Length::Fixed(16.0))
+                    .center_y(Length::Fixed(16.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(if is_selected {
                             p.sage_jade
                         } else {
-                            p.border_soft
+                            p.bg_pill_idle
+                        })),
+                        border: Border {
+                            color: if is_selected {
+                                p.sage_jade
+                            } else {
+                                p.border_soft
+                            },
+                            width: 1.0,
+                            radius: border::Radius::from(4.5),
                         },
-                        width: 1.0,
-                        radius: border::Radius::from(4.5),
-                    },
+                        ..Default::default()
+                    }),
+                )
+                .padding([6, 4])
+                .style(|_, _| button::Style {
+                    background: None,
                     ..Default::default()
-                }),
-            )
-            .padding([6, 4])
-            .style(|_, _| button::Style {
-                background: None,
-                ..Default::default()
-            })
-            .on_press(Message::ToggleAnalyzerSelect(cid));
+                })
+                .on_press(Message::ToggleAnalyzerSelect(cid));
 
-            let dot = container(space::horizontal().width(Length::Fixed(8.5)))
-                .width(Length::Fixed(8.5))
-                .height(Length::Fixed(8.5))
+                let dot = container(space::horizontal().width(Length::Fixed(8.5)))
+                    .width(Length::Fixed(8.5))
+                    .height(Length::Fixed(8.5))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dot_color)),
+                        border: Border {
+                            radius: border::Radius::from(999.0),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+
+                let bar_fill_portion =
+                    ((frac * 1000.0).round() as u16).max(if sz > 0 { 8 } else { 0 });
+                let bar_empty_portion = 1000u16.saturating_sub(bar_fill_portion).max(1);
+
+                let micro_bar = container(
+                    row![
+                        container(space::horizontal())
+                            .width(Length::FillPortion(bar_fill_portion.max(1)))
+                            .height(Length::Fixed(3.5))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(dot_color)),
+                                border: Border {
+                                    radius: border::Radius::from(999.0),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        space::horizontal().width(Length::FillPortion(bar_empty_portion)),
+                    ]
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(3.5))
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(dot_color)),
+                    background: Some(Background::Color(p.bg_track)),
                     border: Border {
                         radius: border::Radius::from(999.0),
                         ..Default::default()
@@ -354,190 +464,161 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     ..Default::default()
                 });
 
-            let bar_fill_portion = ((frac * 1000.0).round() as u16).max(if sz > 0 { 8 } else { 0 });
-            let bar_empty_portion = 1000u16.saturating_sub(bar_fill_portion).max(1);
-
-            let micro_bar = container(
-                row![
-                    container(space::horizontal())
-                        .width(Length::FillPortion(bar_fill_portion.max(1)))
-                        .height(Length::Fixed(3.5))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(dot_color)),
-                            border: Border {
-                                radius: border::Radius::from(999.0),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
-                    space::horizontal().width(Length::FillPortion(bar_empty_portion)),
+                let mut title_line = row![
+                    dot,
+                    text(display_name)
+                        .size(13.0)
+                        .font(INTER_MEDIUM)
+                        .color(p.text_primary),
                 ]
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(3.5))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(p.bg_track)),
-                border: Border {
-                    radius: border::Radius::from(999.0),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+                .spacing(8)
+                .align_y(Alignment::Center);
 
-            let mut title_line = row![
-                dot,
-                text(display_name)
-                    .size(13.0)
-                    .font(INTER_MEDIUM)
-                    .color(p.text_primary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-
-            if is_dev {
-                title_line = title_line.push(
-                    container(text("DEV").size(9.0).font(MONO_MEDIUM).color(p.warm_amber))
+                if is_dev {
+                    title_line = title_line.push(
+                        container(text("DEV").size(9.0).font(MONO_MEDIUM).color(p.warm_amber))
+                            .padding([1, 5])
+                            .style(theme::pill_badge_style(p, p.warm_amber)),
+                    );
+                }
+                if is_compressed {
+                    title_line = title_line.push(
+                        container(
+                            text("CompactOS")
+                                .size(9.0)
+                                .font(MONO_MEDIUM)
+                                .color(p.mint_slate),
+                        )
                         .padding([1, 5])
-                        .style(theme::pill_badge_style(p, p.warm_amber)),
-                );
-            }
-            if is_compressed {
-                title_line = title_line.push(
-                    container(
-                        text("CompactOS")
-                            .size(9.0)
-                            .font(MONO_MEDIUM)
-                            .color(p.mint_slate),
-                    )
-                    .padding([1, 5])
-                    .style(theme::pill_badge_style(p, p.mint_slate)),
-                );
-            }
-            if is_sparse {
-                title_line = title_line.push(
-                    container(
-                        text("Sparse")
-                            .size(9.0)
-                            .font(MONO_MEDIUM)
-                            .color(p.steel_blue),
-                    )
-                    .padding([1, 5])
-                    .style(theme::pill_badge_style(p, p.steel_blue)),
-                );
-            }
-            if hl_count > 1 {
-                title_line = title_line.push(
-                    container(
-                        text(format!("Hardlink ×{hl_count}"))
-                            .size(9.0)
-                            .font(MONO_MEDIUM)
-                            .color(p.soft_violet),
-                    )
-                    .padding([1, 5])
-                    .style(theme::pill_badge_style(p, p.soft_violet)),
-                );
-            }
+                        .style(theme::pill_badge_style(p, p.mint_slate)),
+                    );
+                }
+                if is_sparse {
+                    title_line = title_line.push(
+                        container(
+                            text("Sparse")
+                                .size(9.0)
+                                .font(MONO_MEDIUM)
+                                .color(p.steel_blue),
+                        )
+                        .padding([1, 5])
+                        .style(theme::pill_badge_style(p, p.steel_blue)),
+                    );
+                }
+                if hl_count > 1 {
+                    title_line = title_line.push(
+                        container(
+                            text(format!("Hardlink ×{hl_count}"))
+                                .size(9.0)
+                                .font(MONO_MEDIUM)
+                                .color(p.soft_violet),
+                        )
+                        .padding([1, 5])
+                        .style(theme::pill_badge_style(p, p.soft_violet)),
+                    );
+                }
 
-            let mut row_body = column![row![
-                title_line,
-                space::horizontal(),
-                text(format_bytes(sz))
-                    .size(12.5)
-                    .font(MONO_MEDIUM)
-                    .color(if is_hovered {
-                        p.sage_jade
+                let mut row_body = column![row![
+                    title_line,
+                    space::horizontal(),
+                    text(format_bytes(sz))
+                        .size(12.5)
+                        .font(MONO_MEDIUM)
+                        .color(if is_hovered {
+                            p.sage_jade
+                        } else {
+                            p.text_primary
+                        }),
+                ]
+                .align_y(Alignment::Center),]
+                .spacing(5);
+
+                if app.analyzer_view_mode == AnalyzerViewMode::LargestFiles {
+                    let full_p = arena.full_path(cid);
+                    let short_p = if full_p.chars().count() > 64 {
+                        format!(
+                            "…{}",
+                            full_p
+                                .chars()
+                                .skip(full_p.chars().count().saturating_sub(63))
+                                .collect::<String>()
+                        )
                     } else {
-                        p.text_primary
-                    }),
-            ]
-            .align_y(Alignment::Center),]
-            .spacing(5);
-
-            if app.analyzer_view_mode == AnalyzerViewMode::LargestFiles {
-                let full_p = arena.full_path(cid);
-                let short_p = if full_p.chars().count() > 64 {
-                    format!(
-                        "…{}",
                         full_p
-                            .chars()
-                            .skip(full_p.chars().count().saturating_sub(63))
-                            .collect::<String>()
-                    )
-                } else {
-                    full_p
-                };
+                    };
+                    row_body = row_body.push(
+                        row![
+                            space::horizontal().width(Length::Fixed(16.0)),
+                            text(short_p)
+                                .size(10.0)
+                                .font(MONO_MEDIUM)
+                                .color(p.text_muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                }
+
                 row_body = row_body.push(
-                    row![
-                        space::horizontal().width(Length::Fixed(16.0)),
-                        text(short_p)
-                            .size(10.0)
-                            .font(MONO_MEDIUM)
-                            .color(p.text_muted),
-                    ]
-                    .align_y(Alignment::Center),
+                    row![space::horizontal().width(Length::Fixed(16.0)), micro_bar,]
+                        .align_y(Alignment::Center),
                 );
+
+                let clickable = button(row_body)
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .style(theme::row_hover_btn(p, is_hovered || is_selected))
+                    .on_press(if cn.is_dir() {
+                        Message::NavigateNode(cid)
+                    } else {
+                        Message::OpenNodeContext(cid)
+                    });
+
+                let interactive = mouse_area(
+                    row![check_box, clickable]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                )
+                .on_enter(Message::VizHover(Some(cid)))
+                .on_exit(Message::VizHover(None))
+                .on_right_press(Message::OpenNodeContext(cid));
+
+                let divider = container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.divider)),
+                        ..Default::default()
+                    });
+
+                list_col = list_col.push(interactive).push(divider);
             }
 
-            row_body = row_body.push(
-                row![space::horizontal().width(Length::Fixed(16.0)), micro_bar,]
-                    .align_y(Alignment::Center),
-            );
-
-            let clickable = button(row_body)
-                .width(Length::Fill)
-                .padding([8, 10])
-                .style(theme::row_hover_btn(p, is_hovered || is_selected))
-                .on_press(if cn.is_dir() {
-                    Message::NavigateNode(cid)
-                } else {
-                    Message::OpenNodeContext(cid)
-                });
-
-            let interactive = mouse_area(
-                row![check_box, clickable]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-            )
-            .on_enter(Message::VizHover(Some(cid)))
-            .on_exit(Message::VizHover(None))
-            .on_right_press(Message::OpenNodeContext(cid));
-
-            let divider = container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(p.divider)),
-                    ..Default::default()
-                });
-
-            list_col = list_col.push(interactive).push(divider);
-        }
-
-        if total_items > shown_count {
-            let remaining = total_items - shown_count;
-            list_col = list_col.push(
-                container(
-                    button(
-                        text(format!(
-                            "{} (+{} / {} {})",
-                            l.t("Tải thêm mục", "Load More Items"),
-                            remaining.min(120),
-                            format_count(remaining as u64),
-                            l.t("còn lại", "remaining")
-                        ))
-                        .size(11.5)
-                        .font(INTER_MEDIUM),
+            if total_items > shown_count {
+                let remaining = total_items - shown_count;
+                list_col = list_col.push(
+                    container(
+                        button(
+                            text(format!(
+                                "{} (+{} / {} {})",
+                                l.t("Tải thêm mục", "Load More Items"),
+                                remaining.min(120),
+                                format_count(remaining as u64),
+                                l.t("còn lại", "remaining")
+                            ))
+                            .size(11.5)
+                            .font(INTER_MEDIUM),
+                        )
+                        .padding([7, 16])
+                        .style(theme::ghost_pill_btn(p))
+                        .on_press(Message::LoadMoreAnalyzer),
                     )
-                    .padding([7, 16])
-                    .style(theme::ghost_pill_btn(p))
-                    .on_press(Message::LoadMoreAnalyzer),
-                )
-                .width(Length::Fill)
-                .padding([10, 0])
-                .center_x(Length::Fill),
-            );
-        }
+                    .width(Length::Fill)
+                    .padding([10, 0])
+                    .center_x(Length::Fill),
+                );
+            }
+            (total_items, shown_count, list_col)
+        };
 
         // Category Breakdown Strip
         let cat_labels: [(usize, &str, &str); 8] = [
@@ -657,7 +738,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         text(if app.analyzer_permanent {
                             l.t("Vĩnh viễn", "Permanent")
                         } else {
-                            "Recycle Bin"
+                            l.t("Thùng rác", "Recycle Bin")
                         })
                         .size(10.5)
                         .font(INTER_MEDIUM)
@@ -670,18 +751,18 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .padding([5, 8])
                     .style(theme::ghost_pill_btn(p))
                     .on_press(Message::ToggleAnalyzerPermanent),
-                    button(text(l.t("Dry-Run", "Dry-Run")).size(11).font(INTER_MEDIUM),)
-                        .padding([5, 10])
-                        .style(theme::ghost_pill_btn(p))
-                        .on_press(Message::PreviewAnalyzerSelection),
                     button(
-                        text(l.t("Xóa đã chọn", "Delete Selected"))
-                            .size(11)
-                            .font(INTER_SEMIBOLD),
+                        text(l.t("Dry-Run", "Dry-Run"))
+                            .size(10.5)
+                            .font(INTER_MEDIUM)
                     )
-                    .padding([5, 11])
-                    .style(theme::danger_cta_btn(p))
-                    .on_press(Message::RequestDeleteSelectedNodes),
+                    .padding([5, 8])
+                    .style(theme::ghost_pill_btn(p))
+                    .on_press(Message::PreviewAnalyzerSelection),
+                    button(text(l.t("Xóa", "Delete")).size(11).font(INTER_SEMIBOLD),)
+                        .padding([5, 10])
+                        .style(theme::danger_cta_btn(p))
+                        .on_press(Message::RequestDeleteSelectedNodes),
                     button(icons::close(12.0, p.text_secondary))
                         .padding(5)
                         .style(theme::win_control_btn(p, false))
@@ -855,7 +936,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                                     "{}  {}",
                                     d.letter,
                                     if d.label.is_empty() {
-                                        "Local Disk"
+                                        l.t("Ổ đĩa cục bộ", "Local Disk")
                                     } else {
                                         &d.label
                                     }

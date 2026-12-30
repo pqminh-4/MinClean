@@ -1,6 +1,6 @@
 use crate::cleaner::safety::{
-    assert_safe_to_delete, delete_path_safe, is_path_protected_shallow, resolve_absolute_path,
-    to_extended_path, CleanOutcome, DeleteMode,
+    assert_safe_to_delete, clear_readonly_attribute, delete_path_safe, resolve_absolute_path,
+    to_extended_path, CleanOutcome, DeleteMode, ShallowGuardContext,
 };
 use ahash::{AHashMap, AHashSet};
 use rayon::prelude::*;
@@ -96,7 +96,7 @@ fn deduplicate_roots(roots: &[String]) -> Vec<PathBuf> {
                 .to_string_lossy()
                 .replace('/', "\\")
                 .trim_end_matches('\\')
-                .to_ascii_lowercase();
+                .to_lowercase();
             (key, p)
         })
         .collect();
@@ -124,6 +124,7 @@ fn collect_files_recursive<F>(
 where
     F: FnMut(DedupProgress) + Send,
 {
+    let guard = ShallowGuardContext::new();
     let mut stack: Vec<PathBuf> = deduplicate_roots(roots);
     let mut out = Vec::with_capacity(4096);
     let mut last_emit = Instant::now();
@@ -131,6 +132,10 @@ where
     while let Some(dir) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Duplicate scan cancelled".to_string());
+        }
+        let dir_norm = guard.canonicalize_dir_norm(&dir);
+        if guard.is_norm_protected(&dir_norm, true) {
+            continue;
         }
         let Ok(rd) = fs::read_dir(to_extended_path(&dir)) else {
             continue;
@@ -141,8 +146,7 @@ where
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            let lower = name.to_ascii_lowercase();
-            let p = dir.join(&name);
+            let lower = name.to_lowercase();
             if ft.is_dir() {
                 if matches!(
                     lower.as_str(),
@@ -154,15 +158,16 @@ where
                         | "winsxs"
                         | "system32"
                         | "syswow64"
-                ) || is_path_protected_shallow(&p)
+                ) || guard.is_child_protected(&dir_norm, &name, true, true)
                 {
                     continue;
                 }
-                stack.push(p);
+                stack.push(dir.join(&name));
             } else if ft.is_file() {
-                if is_path_protected_shallow(&p) {
+                if guard.is_child_protected(&dir_norm, &name, false, true) {
                     continue;
                 }
+                let p = dir.join(&name);
                 if let Ok(md) = entry.metadata() {
                     let size = md.len();
                     if size >= min_size_bytes.max(1) {
@@ -585,17 +590,14 @@ pub fn merge_duplicate_via_hardlink(
     let parent = ext_dup
         .parent()
         .ok_or_else(|| "Duplicate path has no parent directory".to_string())?;
-    let fname = duplicate_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
 
     let nonce = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let temp_hl = parent.join(format!(".minclean_hl_{nonce}_{fname}"));
-    let temp_bak = parent.join(format!(".minclean_bak_{nonce}_{fname}"));
+    // Keep temp swap names short & fixed-length so >220-char filenames never hit the 255-char NTFS component cap!
+    let temp_hl = parent.join(format!(".minclean_hl_{nonce}.tmp"));
+    let temp_bak = parent.join(format!(".minclean_bak_{nonce}.tmp"));
 
     // 1. Create hardlink first (fails cleanly if cross-volume, non-NTFS, or >1023 NTFS link limit)
     fs::hard_link(&ext_keep, &temp_hl).map_err(|e| {
@@ -621,7 +623,8 @@ pub fn merge_duplicate_via_hardlink(
         ));
     }
 
-    // 4. Remove old redundant data copy; if locked, roll back cleanly instead of leaking .minclean_bak_*
+    // 4. Clear Read-Only before deleting temp backup; if still locked, roll back cleanly
+    clear_readonly_attribute(&temp_bak);
     if let Err(e) = fs::remove_file(&temp_bak) {
         let _ = fs::remove_file(&ext_dup);
         let _ = fs::rename(&temp_bak, &ext_dup);
@@ -721,5 +724,33 @@ mod tests {
         // Only normal.bin should be scanned; .git/* and .env must be skipped!
         assert_eq!(res.files_scanned, 1);
         assert_eq!(res.groups.len(), 0);
+    }
+
+    #[test]
+    fn hardlink_merge_succeeds_on_readonly_and_long_filenames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![0x7Cu8; 32 * 1024];
+        let keep = tmp.path().join("source.bin");
+        let long_name = format!("{}.bin", "a".repeat(232));
+        let dup = tmp.path().join(long_name);
+        fs::write(&keep, &data).unwrap();
+        fs::write(&dup, &data).unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+            };
+            let w: Vec<u16> = dup.as_os_str().encode_wide().chain(Some(0)).collect();
+            unsafe {
+                let a = GetFileAttributesW(w.as_ptr());
+                SetFileAttributesW(w.as_ptr(), a | FILE_ATTRIBUTE_READONLY);
+            }
+        }
+
+        let saved = merge_duplicate_via_hardlink(&keep, &dup).unwrap();
+        assert_eq!(saved, data.len() as u64);
+        assert_eq!(fs::read(&dup).unwrap(), data);
     }
 }

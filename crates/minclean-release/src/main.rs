@@ -109,7 +109,22 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
         }
         fs::write(&secret_path, format!("{priv_b64}\n"))
             .map_err(|e| format!("Failed writing private key file: {e}"))?;
+        #[cfg(windows)]
+        {
+            if let Ok(user) = std::env::var("USERNAME") {
+                if !user.trim().is_empty() {
+                    let grant = format!("{user}:(F)");
+                    let _ = std::process::Command::new("icacls.exe")
+                        .arg(&secret_path)
+                        .args(["/inheritance:r", "/grant:r", &grant])
+                        .status();
+                }
+            }
+        }
         println!("PRIVATE_KEY_SAVED={}", secret_path.display());
+        eprintln!(
+            "SECURITY: Restricted ACL to current user. Never commit this file to Git; upload it to GitHub Secrets as MINCLEAN_SIGNING_KEY and delete local copies."
+        );
     } else {
         println!("MINCLEAN_SIGNING_KEY={priv_b64}");
         eprintln!();
@@ -159,6 +174,29 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
 
     let key_b64 = std::env::var("MINCLEAN_SIGNING_KEY")
         .map_err(|_| "Environment variable MINCLEAN_SIGNING_KEY is not set".to_string())?;
+    sign_release_with_key_b64(
+        &clean_ver,
+        &inst_path,
+        &port_path,
+        notes_vi_file.as_deref(),
+        notes_en_file.as_deref(),
+        &repo,
+        &out_dir,
+        &key_b64,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_release_with_key_b64(
+    clean_ver: &str,
+    inst_path: &Path,
+    port_path: &Path,
+    notes_vi_file: Option<&Path>,
+    notes_en_file: Option<&Path>,
+    repo: &str,
+    out_dir: &Path,
+    key_b64: &str,
+) -> Result<(), String> {
     let key_bytes = base64::engine::general_purpose::STANDARD
         .decode(key_b64.trim())
         .map_err(|e| format!("Invalid base64 in MINCLEAN_SIGNING_KEY: {e}"))?;
@@ -167,8 +205,8 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         .map_err(|_| "MINCLEAN_SIGNING_KEY must decode to exactly 32 bytes".to_string())?;
     let signing_key = SigningKey::from_bytes(&key_arr);
 
-    let (inst_hash, inst_size) = hash_file_blake3(&inst_path)?;
-    let (port_hash, port_size) = hash_file_blake3(&port_path)?;
+    let (inst_hash, inst_size) = hash_file_blake3(inst_path)?;
+    let (port_hash, port_size) = hash_file_blake3(port_path)?;
 
     let inst_name = inst_path
         .file_name()
@@ -189,7 +227,7 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
     let tag = format!("v{clean_ver}");
     let manifest = UpdateManifest {
         schema_version: 1,
-        version: clean_ver.clone(),
+        version: clean_ver.to_string(),
         published_at: Utc::now().to_rfc3339(),
         release_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
         notes_vi: notes_vi.trim().to_string(),
@@ -208,7 +246,7 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         },
     };
 
-    fs::create_dir_all(&out_dir).map_err(|e| format!("Failed creating out-dir: {e}"))?;
+    fs::create_dir_all(out_dir).map_err(|e| format!("Failed creating out-dir: {e}"))?;
     let json_bytes = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("Failed serializing latest.json: {e}"))?
         + "\n";
@@ -457,5 +495,112 @@ fn main() {
     if let Err(err) = res {
         eprintln!("ERROR: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keygen_pack_sign_verify_roundtrip_and_tamper_detection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret_path = tmp.path().join("ed25519.key");
+        cmd_keygen(&[
+            "--out-secret".to_string(),
+            secret_path.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        let priv_b64 = fs::read_to_string(&secret_path).unwrap();
+        let key_bytes = base64::engine::general_purpose::STANDARD
+            .decode(priv_b64.trim())
+            .unwrap();
+        let key_arr: [u8; 32] = key_bytes.try_into().unwrap();
+        let pub_hex = to_hex(SigningKey::from_bytes(&key_arr).verifying_key().as_bytes());
+
+        let stub = tmp.path().join("minclean-setup.exe");
+        let payload = tmp.path().join("MinClean.exe");
+        let packed = tmp.path().join("MinClean_0.8.0_Native_x64-setup.exe");
+        fs::write(&stub, vec![0x4Du8; 2048]).unwrap();
+        fs::write(&payload, vec![0xABu8; 64 * 1024]).unwrap();
+
+        cmd_pack(&[
+            "--version".into(),
+            "0.8.0".into(),
+            "--stub".into(),
+            stub.to_string_lossy().into_owned(),
+            "--payload".into(),
+            payload.to_string_lossy().into_owned(),
+            "--out".into(),
+            packed.to_string_lossy().into_owned(),
+            "--preset".into(),
+            "9".into(),
+        ])
+        .unwrap();
+
+        // Verify MCSFX001 trailer magic & version inside packed binary
+        let packed_bytes = fs::read(&packed).unwrap();
+        let trailer = &packed_bytes[packed_bytes.len() - SFX_TRAILER_LEN..];
+        assert_eq!(&trailer[0..8], SFX_MAGIC);
+        let vlen = trailer[64] as usize;
+        assert_eq!(&trailer[65..65 + vlen], b"0.8.0");
+
+        // Reject re-packing an already packed stub
+        assert!(cmd_pack(&[
+            "--version".into(),
+            "0.8.0".into(),
+            "--stub".into(),
+            packed.to_string_lossy().into_owned(),
+            "--payload".into(),
+            payload.to_string_lossy().into_owned(),
+            "--out".into(),
+            tmp.path().join("double.exe").to_string_lossy().into_owned(),
+        ])
+        .is_err());
+
+        // Sign & verify roundtrip
+        let out_dir = tmp.path().join("release_out");
+        let notes_vi = tmp.path().join("notes_vi.md");
+        let notes_en = tmp.path().join("notes_en.md");
+        fs::write(&notes_vi, "Ghi chú phát hành Tiếng Việt").unwrap();
+        fs::write(&notes_en, "English release notes").unwrap();
+
+        sign_release_with_key_b64(
+            "0.8.0",
+            &packed,
+            &payload,
+            Some(&notes_vi),
+            Some(&notes_en),
+            "pqminh-4/MinClean",
+            &out_dir,
+            &priv_b64,
+        )
+        .unwrap();
+
+        let manifest = out_dir.join("latest.json");
+        let sig = out_dir.join("latest.json.sig");
+        cmd_verify(&[
+            "--manifest".into(),
+            manifest.to_string_lossy().into_owned(),
+            "--signature".into(),
+            sig.to_string_lossy().into_owned(),
+            "--pubkey".into(),
+            pub_hex.clone(),
+        ])
+        .unwrap();
+
+        // Single-byte tamper in manifest MUST fail Ed25519 verification
+        let mut raw = fs::read(&manifest).unwrap();
+        raw[10] ^= 0x01;
+        fs::write(&manifest, &raw).unwrap();
+        assert!(cmd_verify(&[
+            "--manifest".into(),
+            manifest.to_string_lossy().into_owned(),
+            "--signature".into(),
+            sig.to_string_lossy().into_owned(),
+            "--pubkey".into(),
+            pub_hex,
+        ])
+        .is_err());
     }
 }

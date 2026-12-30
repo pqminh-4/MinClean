@@ -1,6 +1,6 @@
 use super::safety::{
-    assert_safe_to_delete, clean_directory_contents, measure_path, to_extended_path, CleanOutcome,
-    DeleteMode,
+    clean_directory_contents_with_policy, is_entry_older_than_cutoff, measure_path,
+    to_extended_path, CleanOutcome, DeleteMode, DeleteSafetyPolicy, ShallowGuardContext,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -302,20 +302,34 @@ fn build_system_rules() -> Vec<RuleSpec> {
             paths: vec![local.join("Microsoft").join("Windows").join("Explorer")],
         },
         RuleSpec {
-            id: "win_crash_dumps",
+            id: "win_user_crash_dumps",
             category: CleanerCategory::Windows,
-            name_vi: "Crash Dumps & Báo cáo lỗi WER",
-            name_en: "Crash Dumps & Windows Error Reports",
-            desc_vi: "Bản ghi sự cố ứng dụng (CrashDumps, Minidump, WER)",
-            desc_en: "Application crash dumps and Windows Error Reporting archives",
+            name_vi: "Crash Dumps ứng dụng người dùng",
+            name_en: "User Application Crash Dumps",
+            desc_vi: "Bản ghi sự cố ứng dụng trong %LOCALAPPDATA%\\CrashDumps",
+            desc_en: "Application crash dump files in %LOCALAPPDATA%\\CrashDumps",
             safety: SafetyLevel::Safe,
             requires_admin: false,
             default_selected: true,
             is_recycle_bin: false,
             min_age_hours: None,
             prefix_filter: None,
+            paths: vec![local.join("CrashDumps")],
+        },
+        RuleSpec {
+            id: "win_sys_crash_dumps",
+            category: CleanerCategory::Windows,
+            name_vi: "Minidump hệ thống & Báo cáo lỗi WER",
+            name_en: "System Minidumps & Windows Error Reports",
+            desc_vi: "Bản ghi BSOD & báo cáo lỗi hệ thống (Windows\\Minidump, ProgramData\\WER)",
+            desc_en: "Kernel minidumps and system-wide Windows Error Reporting archives",
+            safety: SafetyLevel::Safe,
+            requires_admin: true,
+            default_selected: true,
+            is_recycle_bin: false,
+            min_age_hours: None,
+            prefix_filter: None,
             paths: vec![
-                local.join("CrashDumps"),
                 sys_root.join("Minidump"),
                 program_data
                     .join("Microsoft")
@@ -489,13 +503,14 @@ fn measure_filtered_dir(
     dir: &Path,
     min_age_hours: Option<u64>,
     prefix: Option<&str>,
+    guard: &ShallowGuardContext,
 ) -> (u64, u64, bool) {
     let cutoff = min_age_hours.map(|h| {
         SystemTime::now()
             .checked_sub(Duration::from_secs(h * 3600))
             .unwrap_or(SystemTime::UNIX_EPOCH)
     });
-    let pref_lower = prefix.map(|s| s.to_ascii_lowercase());
+    let pref_lower = prefix.map(|s| s.to_lowercase());
     let ext = to_extended_path(dir);
     let Ok(meta) = fs::symlink_metadata(&ext) else {
         return (0, 0, false);
@@ -503,6 +518,7 @@ fn measure_filtered_dir(
     if meta.file_type().is_symlink() {
         return (0, 0, false);
     }
+    let dir_norm = guard.canonicalize_dir_norm(dir);
     let rd = match fs::read_dir(&ext) {
         Ok(r) => r,
         Err(e) => {
@@ -513,24 +529,21 @@ fn measure_filtered_dir(
     let mut files = 0u64;
     let mut bytes = 0u64;
     for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(ref pref) = pref_lower {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if !name.starts_with(pref.as_str()) {
+            if !name.to_lowercase().starts_with(pref.as_str()) {
                 continue;
             }
         }
-        if let Some(cut) = cutoff {
-            if let Ok(md) = entry.metadata() {
-                if let Ok(m) = md.modified() {
-                    if m > cut {
-                        continue;
-                    }
-                }
-            }
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        if guard.is_child_protected(&dir_norm, &name, is_dir, false) {
+            continue;
         }
         let p = entry.path();
-        if assert_safe_to_delete(&p).is_err() {
-            continue;
+        if let Some(cut) = cutoff {
+            if !is_entry_older_than_cutoff(&p, cut) {
+                continue;
+            }
         }
         let (f, b) = measure_path(&p);
         files += f;
@@ -542,6 +555,7 @@ fn measure_filtered_dir(
 pub fn scan_system_cleaner_targets() -> Vec<CleanerTargetDto> {
     let rules = build_system_rules();
     let elevated = crate::platform::is_elevated();
+    let guard = ShallowGuardContext::new();
 
     rules
         .into_par_iter()
@@ -554,12 +568,14 @@ pub fn scan_system_cleaner_targets() -> Vec<CleanerTargetDto> {
                 let mut tb = 0u64;
                 let mut denied = false;
                 for p in &rule.paths {
-                    let (f, b, d) = measure_filtered_dir(p, rule.min_age_hours, rule.prefix_filter);
+                    let (f, b, d) =
+                        measure_filtered_dir(p, rule.min_age_hours, rule.prefix_filter, &guard);
                     tf += f;
                     tb += b;
                     denied |= d;
                 }
-                if rule.requires_admin && !elevated && tb == 0 {
+                // Always lock admin-required targets for Standard User while still showing measured size!
+                if rule.requires_admin && !elevated {
                     denied = true;
                 }
                 (tf, tb, denied)
@@ -610,7 +626,13 @@ pub fn clean_system_targets(target_ids: &[String], mode: DeleteMode) -> CleanOut
             continue;
         }
         for p in &rule.paths {
-            match clean_directory_contents(p, mode, rule.min_age_hours, rule.prefix_filter) {
+            match clean_directory_contents_with_policy(
+                p,
+                mode,
+                rule.min_age_hours,
+                rule.prefix_filter,
+                DeleteSafetyPolicy::VerifiedCacheOrArtifact,
+            ) {
                 Ok(sub) => {
                     total.items_removed += sub.items_removed;
                     total.bytes_reclaimed += sub.bytes_reclaimed;

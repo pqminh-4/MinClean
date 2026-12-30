@@ -56,17 +56,15 @@ pub fn verify_manifest_signature(
 }
 
 /// Enforces HTTPS-only, strict GitHub release host allowlist, and blocks userinfo (`@`)
-/// spoofing, whitespace, control characters, and shell metacharacters.
+/// spoofing, whitespace, control characters, and shell/HTML metacharacters while permitting
+/// standard URL query parameters (`&`, `=`, `%`, `+`) used by GitHub Releases CDN redirects.
 pub fn validate_download_url(url: &str, allow_localhost_http: bool) -> Result<(), String> {
     let trimmed = url.trim();
     if trimmed.is_empty()
         || trimmed.chars().any(|c| {
             c.is_whitespace()
                 || c.is_control()
-                || matches!(
-                    c,
-                    '@' | '"' | '\'' | '`' | '|' | '&' | ';' | '^' | '<' | '>'
-                )
+                || matches!(c, '"' | '\'' | '`' | '|' | ';' | '^' | '<' | '>' | '\\')
         })
     {
         return Err(format!(
@@ -76,7 +74,8 @@ pub fn validate_download_url(url: &str, allow_localhost_http: bool) -> Result<()
 
     if allow_localhost_http {
         if let Some(rest) = trimmed.strip_prefix("http://127.0.0.1:") {
-            let port_part = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let port_part = &rest[..authority_end];
             if !port_part.is_empty() && port_part.chars().all(|c| c.is_ascii_digit()) {
                 return Ok(());
             }
@@ -89,8 +88,14 @@ pub fn validate_download_url(url: &str, allow_localhost_http: bool) -> Result<()
             "Insecure update URL rejected (HTTPS required): {trimmed}"
         ));
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty()
+        || authority.contains('@')
+        || !authority
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
         return Err(format!("Invalid update URL authority: '{authority}'"));
     }
     let mut parts = authority.split(':');
@@ -172,19 +177,24 @@ mod tests {
             false
         )
         .is_ok());
+        // Real GitHub Releases 302 CDN redirect URLs contain SAS query strings with `&`, `=`, `%`, `+`
+        assert!(validate_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1497267449/asset?sp=r&sv=2018-11-09&sr=b&sig=abc%2Bdef%3D&jwt=eyJhbGciOiJIUzI1NiJ9",
+            false
+        )
+        .is_ok());
         assert!(validate_download_url("http://github.com/pqminh-4/MinClean/a.exe", false).is_err());
         assert!(validate_download_url("https://evil.example.com/MinClean.exe", false).is_err());
-        // Userinfo spoofing & shell metacharacters MUST be rejected!
+        // Userinfo spoofing & dangerous metacharacters MUST be rejected!
         assert!(
             validate_download_url("https://github.com:443@evil.example/MinClean.exe", false)
                 .is_err()
         );
-        assert!(
-            validate_download_url("https://github.com/pqminh-4/MinClean&calc.exe", false).is_err()
-        );
+        assert!(validate_download_url("https://github.com&evil.com/MinClean.exe", false).is_err());
         assert!(
             validate_download_url("https://github.com/pqminh-4/MinClean\"|cmd", false).is_err()
         );
+        assert!(validate_download_url("https://github.com/pqminh-4/MinClean;calc", false).is_err());
     }
 
     #[test]

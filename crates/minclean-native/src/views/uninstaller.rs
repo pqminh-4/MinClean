@@ -50,7 +50,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(12.5)
             .color(p.text_secondary),
         ]
-        .spacing(4),
+        .spacing(4)
+        .width(Length::Fill),
         space::horizontal(),
         text_input(
             l.t(
@@ -182,7 +183,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
         .center_y(Length::Fill)
         .into()
     } else {
-        let q = app.uninst_search.trim().to_ascii_lowercase();
+        let q = app.uninst_search.trim().to_lowercase();
         let mut filtered: Vec<_> = app
             .installed_apps
             .iter()
@@ -196,8 +197,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     return false;
                 }
                 q.is_empty()
-                    || item.app.display_name.to_ascii_lowercase().contains(&q)
-                    || item.app.publisher.to_ascii_lowercase().contains(&q)
+                    || item.app.display_name.to_lowercase().contains(&q)
+                    || item.app.publisher.to_lowercase().contains(&q)
             })
             .collect();
 
@@ -209,15 +210,15 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     .then_with(|| {
                         a.app
                             .display_name
-                            .to_ascii_lowercase()
-                            .cmp(&b.app.display_name.to_ascii_lowercase())
+                            .to_lowercase()
+                            .cmp(&b.app.display_name.to_lowercase())
                     })
             }),
             UninstSort::Name => filtered.sort_by(|a, b| {
                 a.app
                     .display_name
-                    .to_ascii_lowercase()
-                    .cmp(&b.app.display_name.to_ascii_lowercase())
+                    .to_lowercase()
+                    .cmp(&b.app.display_name.to_lowercase())
             }),
             UninstSort::Date => {
                 filtered.sort_by(|a, b| b.app.install_date.cmp(&a.app.install_date))
@@ -322,9 +323,60 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     sub_parts.push(item.app.install_location.clone());
                 }
                 let sub = if sub_parts.is_empty() {
-                    "Windows Application".to_string()
+                    l.t("Ứng dụng Windows", "Windows Application").to_string()
                 } else {
                     sub_parts.join(" · ")
+                };
+
+                let batch_checked = app.uninst_batch_selected.contains(&item.app.id);
+                let batch_box = button(
+                    container(if batch_checked {
+                        Element::from(icons::check(11.0, p.text_on_cta))
+                    } else {
+                        space::horizontal().into()
+                    })
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(16.0))
+                    .center_x(Length::Fixed(16.0))
+                    .center_y(Length::Fixed(16.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(if batch_checked {
+                            p.sage_jade
+                        } else {
+                            p.bg_pill_idle
+                        })),
+                        border: Border {
+                            color: if batch_checked {
+                                p.sage_jade
+                            } else {
+                                p.border_soft
+                            },
+                            width: 1.0,
+                            radius: border::Radius::from(4.0),
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .padding(2)
+                .style(move |_, _| button::Style {
+                    background: None,
+                    ..Default::default()
+                })
+                .on_press(Message::ToggleUninstBatchSelect(item.app.id.clone()));
+
+                let is_orphaned = minclean_core::uninstaller::is_app_orphaned(&item.app);
+                let force_btn: Element<'_, Message> = if is_orphaned {
+                    button(
+                        text(l.t("Gỡ cưỡng bức", "Force Remove"))
+                            .size(11)
+                            .font(INTER_MEDIUM),
+                    )
+                    .padding([6, 10])
+                    .style(theme::accent_soft_btn(p, p.soft_violet))
+                    .on_press(Message::ForceUninstallApp(item.app.clone()))
+                    .into()
+                } else {
+                    space::horizontal().width(Length::Fixed(0.0)).into()
                 };
 
                 let size_txt = if item.app.estimated_size_bytes > 0 {
@@ -351,7 +403,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .on_press_maybe(
                                 app.uninst_busy_id
                                     .is_none()
-                                    .then(|| Message::LaunchAppUninstall(item.app.clone(), true)),
+                                    .then(|| Message::RequestUninstallApp(item.app.clone(), true)),
                             )
                             .into()
                     } else {
@@ -360,6 +412,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
                 let card = container(
                     row![
+                        batch_box,
                         icon_box,
                         column![meta_row, text(sub).size(11).color(p.text_muted),]
                             .spacing(3)
@@ -370,6 +423,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                             .color(p.text_secondary)
                             .width(Length::Fixed(82.0)),
                         open_loc_el,
+                        force_btn,
                         button(
                             text(l.t("Quét tàn dư", "Leftovers"))
                                 .size(11.5)
@@ -377,7 +431,10 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         )
                         .padding([6, 12])
                         .style(theme::ghost_pill_btn(p))
-                        .on_press(Message::ScanAppLeftovers(item.app.clone(), false)),
+                        .on_press_maybe(
+                            (!app.uninst_leftover_scanning)
+                                .then(|| Message::ScanAppLeftovers(item.app.clone(), false))
+                        ),
                         quiet_btn,
                         button(
                             row![
@@ -398,7 +455,7 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         .on_press_maybe(
                             app.uninst_busy_id
                                 .is_none()
-                                .then(|| Message::LaunchAppUninstall(item.app.clone(), false))
+                                .then(|| Message::RequestUninstallApp(item.app.clone(), false))
                         ),
                     ]
                     .spacing(8)
@@ -411,10 +468,56 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                 rows_col = rows_col.push(card);
             }
 
-            scrollable(rows_col.padding([0, 4]))
+            let list_el = scrollable(rows_col.padding([0, 4]))
                 .height(Length::Fill)
-                .style(theme::scrollable_style(p))
-                .into()
+                .style(theme::scrollable_style(p));
+
+            if app.uninst_batch_selected.is_empty() {
+                list_el.into()
+            } else {
+                let batch_bar = container(
+                    row![
+                        text(format!(
+                            "{} {}",
+                            app.uninst_batch_selected.len(),
+                            l.t(
+                                "ứng dụng đã chọn để gỡ hàng loạt",
+                                "apps selected for batch uninstall"
+                            )
+                        ))
+                        .size(12.5)
+                        .font(INTER_MEDIUM)
+                        .color(p.text_primary)
+                        .width(Length::Fill),
+                        button(text(l.t("Bỏ chọn", "Clear")).size(11.5).font(INTER_MEDIUM))
+                            .padding([6, 12])
+                            .style(theme::ghost_pill_btn(p))
+                            .on_press(Message::ClearUninstBatchSelect),
+                        button(
+                            text(l.t("Gỡ hàng loạt đã chọn", "Batch Uninstall Selected"))
+                                .size(12)
+                                .font(INTER_BOLD)
+                        )
+                        .padding([7, 16])
+                        .style(theme::danger_cta_btn(p))
+                        .on_press_maybe(
+                            app.uninst_busy_id
+                                .is_none()
+                                .then_some(Message::RequestBatchUninstall)
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([10, 14])
+                .style(theme::card_accent(p, p.muted_coral));
+
+                column![list_el, batch_bar]
+                    .spacing(10)
+                    .height(Length::Fill)
+                    .into()
+            }
         }
     };
 

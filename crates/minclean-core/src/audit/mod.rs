@@ -59,7 +59,14 @@ fn rotate_audit_log_if_needed(path: &PathBuf) {
         }
         let _ = f.flush();
         drop(f);
-        let _ = fs::rename(&tmp, path);
+        for attempt in 0..4 {
+            if fs::rename(&tmp, path).is_ok() {
+                break;
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
     }
 }
 

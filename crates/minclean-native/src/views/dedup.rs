@@ -65,7 +65,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(12.5)
             .color(p.text_secondary),
         ]
-        .spacing(4),
+        .spacing(4)
+        .width(Length::Fill),
         space::horizontal(),
         size_pills,
         scan_btn,

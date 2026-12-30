@@ -40,6 +40,22 @@ impl MinCleanApp {
                     .t("Đã xóa nhật ký Audit Log.", "Audit log cleared."),
             );
         }
+        if let PendingConfirm::UninstallApp { app, prefer_quiet } = action {
+            return self.update(Message::LaunchAppUninstall(*app, prefer_quiet));
+        }
+        if let PendingConfirm::BatchUninstallApps { mut apps } = action {
+            self.uninst_batch_selected.clear();
+            apps.reverse();
+            if let Some(first) = apps.pop() {
+                self.uninst_batch_queue = apps;
+                let prefer_quiet = !first.quiet_uninstall_string.trim().is_empty();
+                return self.update(Message::LaunchAppUninstall(first, prefer_quiet));
+            }
+            return Task::none();
+        }
+        if let PendingConfirm::DeleteRegBackup { path } = action {
+            return self.update(Message::DeleteRegBackup(path));
+        }
 
         self.busy_modal = true;
         self.busy_label = self
@@ -67,7 +83,9 @@ impl MinCleanApp {
                             for (nid, _name, path, _bytes) in nodes {
                                 match cleaner::delete_path_safe(Path::new(&path), mode) {
                                     Ok(out) => {
-                                        if out.items_removed > 0 && out.skipped_locked == 0 {
+                                        if (out.items_removed > 0 && out.skipped_locked == 0)
+                                            || !Path::new(&path).exists()
+                                        {
                                             deleted_ids.push(nid);
                                         }
                                         if out.items_removed > 0 {
@@ -307,7 +325,10 @@ impl MinCleanApp {
                     result,
                 },
             ),
-            PendingConfirm::ClearAuditLog => Task::none(),
+            PendingConfirm::ClearAuditLog
+            | PendingConfirm::UninstallApp { .. }
+            | PendingConfirm::BatchUninstallApps { .. }
+            | PendingConfirm::DeleteRegBackup { .. } => Task::none(),
         }
     }
 
@@ -321,8 +342,16 @@ impl MinCleanApp {
         self.audit_entries = audit::read_audit_history();
         self.reg_backups = uninstaller::list_reg_backups();
 
+        let mut removed_any = false;
         let toast_task = match result {
             Ok(out) => {
+                if out.bytes_reclaimed > 0 {
+                    self.lifetime_reclaimed_bytes = self
+                        .lifetime_reclaimed_bytes
+                        .saturating_add(out.bytes_reclaimed);
+                    self.persist_settings();
+                }
+                removed_any = out.items_removed > 0;
                 if out.items_removed == 0 && (out.skipped_locked > 0 || !out.errors.is_empty()) {
                     let detail = out.errors.first().cloned().unwrap_or_else(|| {
                         self.lang
@@ -367,24 +396,17 @@ impl MinCleanApp {
         let drives_task = Self::refresh_drives_task();
 
         let followup = match module.as_str() {
-            "cleaner" => self.update(Message::ScanSystemJunk),
-            "dev" => {
+            "cleaner" if removed_any => self.update(Message::ScanSystemJunk),
+            "dev" if removed_any => {
                 self.dev_selected.clear();
                 if self.dev_subtab == DevSubTab::GlobalCaches {
-                    Task::perform(
-                        async {
-                            tokio::task::spawn_blocking(cleaner::scan_global_dev_caches)
-                                .await
-                                .unwrap_or_default()
-                        },
-                        Message::DevGlobalCachesLoaded,
-                    )
+                    self.update(Message::RefreshGlobalDevCaches)
                 } else {
                     self.update(Message::ScanDevProjects(self.dev_last_from_mft))
                 }
             }
-            "dedup" => self.update(Message::StartDedup),
-            "uninstaller" => self.update(Message::RefreshInstalledApps),
+            "dedup" if removed_any => self.update(Message::StartDedup),
+            "uninstaller" if removed_any => self.update(Message::RefreshInstalledApps),
             "analyzer" => {
                 for &nid in &deleted_node_ids {
                     self.analyzer_selected.remove(&nid);
@@ -410,6 +432,7 @@ impl MinCleanApp {
                         }
                     }
                     if updated_in_place {
+                        self.refresh_analyzer_caches();
                         Task::none()
                     } else if let Some(ref ar) = self.arena {
                         let root = ar.full_path(0);

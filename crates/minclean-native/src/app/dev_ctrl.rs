@@ -15,14 +15,14 @@ impl MinCleanApp {
                 return false;
             }
         }
-        let q = self.dev_filter.trim().to_ascii_lowercase();
+        let q = self.dev_filter.trim().to_lowercase();
         if q.is_empty() {
             return true;
         }
-        a.project_name.to_ascii_lowercase().contains(&q)
-            || a.artifact_kind.to_ascii_lowercase().contains(&q)
-            || a.ecosystem.to_ascii_lowercase().contains(&q)
-            || a.artifact_path.to_ascii_lowercase().contains(&q)
+        a.project_name.to_lowercase().contains(&q)
+            || a.artifact_kind.to_lowercase().contains(&q)
+            || a.ecosystem.to_lowercase().contains(&q)
+            || a.artifact_path.to_lowercase().contains(&q)
     }
 
     pub fn dev_cache_matches_filters(&self, c: &cleaner::GlobalDevCacheDto) -> bool {
@@ -31,13 +31,13 @@ impl MinCleanApp {
                 return false;
             }
         }
-        let q = self.dev_filter.trim().to_ascii_lowercase();
+        let q = self.dev_filter.trim().to_lowercase();
         if q.is_empty() {
             return true;
         }
-        c.name.to_ascii_lowercase().contains(&q)
-            || c.ecosystem.to_ascii_lowercase().contains(&q)
-            || c.path.to_ascii_lowercase().contains(&q)
+        c.name.to_lowercase().contains(&q)
+            || c.ecosystem.to_lowercase().contains(&q)
+            || c.path.to_lowercase().contains(&q)
     }
 
     fn prune_hidden_dev_selections(&mut self) {
@@ -64,6 +64,12 @@ impl MinCleanApp {
                 self.dev_subtab = st;
                 self.dev_selected.clear();
                 self.dev_ecosystem_filter = None;
+                if st == DevSubTab::GlobalCaches
+                    && !self.dev_global_caches_loaded
+                    && !self.dev_global_caches_loading
+                {
+                    return self.update(Message::RefreshGlobalDevCaches);
+                }
                 Task::none()
             }
             Message::DevFilterChanged(q) => {
@@ -99,6 +105,9 @@ impl MinCleanApp {
                 Task::none()
             }
             Message::ScanDevProjects(use_mft) => {
+                if self.dev_scanning {
+                    return Task::none();
+                }
                 if !use_mft && self.dev_roots.is_empty() {
                     return self.push_toast(
                         false,
@@ -135,15 +144,25 @@ impl MinCleanApp {
                     },
                     Message::DevProjectsLoaded,
                 );
-                let t2 = Task::perform(
+                // Only refresh Global Package Caches on explicit disk scan if the user already visited that tab!
+                if !use_mft && self.dev_global_caches_loaded && !self.dev_global_caches_loading {
+                    return Task::batch([t1, self.update(Message::RefreshGlobalDevCaches)]);
+                }
+                t1
+            }
+            Message::RefreshGlobalDevCaches => {
+                if self.dev_global_caches_loading {
+                    return Task::none();
+                }
+                self.dev_global_caches_loading = true;
+                Task::perform(
                     async {
                         tokio::task::spawn_blocking(cleaner::scan_global_dev_caches)
                             .await
                             .unwrap_or_default()
                     },
                     Message::DevGlobalCachesLoaded,
-                );
-                Task::batch([t1, t2])
+                )
             }
             Message::DevProjectsLoaded(res) => {
                 self.dev_scanning = false;
@@ -157,6 +176,8 @@ impl MinCleanApp {
                 }
             }
             Message::DevGlobalCachesLoaded(list) => {
+                self.dev_global_caches_loading = false;
+                self.dev_global_caches_loaded = true;
                 self.dev_global_caches = list;
                 Task::none()
             }

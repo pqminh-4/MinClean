@@ -1,6 +1,6 @@
 use super::safety::{
-    clean_directory_contents, delete_path_safe, measure_path, to_extended_path, CleanOutcome,
-    DeleteMode,
+    clean_directory_contents_with_policy, delete_path_safe_with_policy, measure_path,
+    to_extended_path, CleanOutcome, DeleteMode, DeleteSafetyPolicy,
 };
 use crate::scanner::arena::FileArena;
 use ahash::AHashSet;
@@ -498,7 +498,11 @@ pub fn scan_global_dev_caches() -> Vec<GlobalDevCacheDto> {
     let gradle_home = env_dir("GRADLE_USER_HOME").unwrap_or_else(|| home.join(".gradle"));
     let local_npm = local.join("npm-cache");
     let roaming_npm = roaming.join("npm-cache");
-    let npm_cache = if local_npm.exists() && measure_path(&local_npm).1 > 0 {
+    let local_npm_has_entries = fs::read_dir(&local_npm)
+        .ok()
+        .and_then(|mut rd| rd.next())
+        .is_some();
+    let npm_cache = if local_npm_has_entries {
         local_npm
     } else if roaming_npm.exists() {
         roaming_npm
@@ -695,9 +699,15 @@ pub fn clean_dev_paths(
     for raw in paths {
         let p = Path::new(raw);
         let res = if clean_contents_only {
-            clean_directory_contents(p, mode, None, None)
+            clean_directory_contents_with_policy(
+                p,
+                mode,
+                None,
+                None,
+                DeleteSafetyPolicy::VerifiedCacheOrArtifact,
+            )
         } else {
-            delete_path_safe(p, mode)
+            delete_path_safe_with_policy(p, mode, DeleteSafetyPolicy::VerifiedCacheOrArtifact)
         };
         match res {
             Ok(sub) => {

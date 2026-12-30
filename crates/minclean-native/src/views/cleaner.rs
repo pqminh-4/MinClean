@@ -37,7 +37,8 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
             .size(12.5)
             .color(p.text_secondary),
         ]
-        .spacing(4),
+        .spacing(4)
+        .width(Length::Fill),
         space::horizontal(),
         if !app.cleaner_targets.is_empty() {
             Element::from(
@@ -267,12 +268,29 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                     crate::i18n::Lang::En => &item.description_en,
                 };
 
-                let mut badges = row![text(name.clone())
-                    .size(13.5)
-                    .font(INTER_SEMIBOLD)
-                    .color(p.text_primary)]
+                let is_empty_item = item.size_bytes == 0 && !item.access_denied;
+                let mut badges = row![text(name.clone()).size(13.5).font(INTER_SEMIBOLD).color(
+                    if is_empty_item {
+                        p.text_muted
+                    } else {
+                        p.text_primary
+                    }
+                )]
                 .spacing(8)
                 .align_y(Alignment::Center);
+
+                if is_empty_item {
+                    badges = badges.push(
+                        container(
+                            text(l.t("TRỐNG", "EMPTY"))
+                                .size(9.5)
+                                .font(MONO_MEDIUM)
+                                .color(p.text_muted),
+                        )
+                        .padding([1, 6])
+                        .style(theme::pill_badge_style(p, p.text_muted)),
+                    );
+                }
 
                 if item.requires_admin {
                     badges = badges.push(
@@ -301,11 +319,19 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
 
                 let size_col: Element<'_, Message> = if item.access_denied {
                     column![
-                        text(l.t("Cần Admin", "Needs Admin"))
-                            .size(12.5)
-                            .font(INTER_SEMIBOLD)
-                            .color(p.warm_amber),
-                        text(l.t("Bật MFT Turbo ở trên", "Elevate above"))
+                        text(if item.size_bytes > 0 {
+                            format!(
+                                "{} · {}",
+                                format_bytes(item.size_bytes),
+                                l.t("Cần Admin", "Needs Admin")
+                            )
+                        } else {
+                            l.t("Cần Admin", "Needs Admin").to_string()
+                        })
+                        .size(12.5)
+                        .font(INTER_SEMIBOLD)
+                        .color(p.warm_amber),
+                        text(l.t("Bấm Nâng quyền để dọn", "Elevate to clean"))
                             .size(10)
                             .color(p.text_muted),
                     ]
@@ -341,7 +367,11 @@ pub fn view(app: &MinCleanApp) -> Element<'_, Message> {
                         check_box,
                         column![
                             badges,
-                            text(desc.clone()).size(11.5).color(p.text_secondary),
+                            text(desc.clone()).size(11.5).color(if is_empty_item {
+                                p.text_muted
+                            } else {
+                                p.text_secondary
+                            }),
                         ]
                         .spacing(3)
                         .width(Length::Fill),

@@ -12,6 +12,72 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 impl MinCleanApp {
+    /// Recomputes cached Analyzer view lists (`Folders`, `LargestFiles`, `FileTypes`) outside
+    /// `view()` so hovering/moving the mouse never walks the entire `FileArena` tree!
+    pub(super) fn refresh_analyzer_caches(&mut self) {
+        let Some(ref arena) = self.arena else {
+            self.cached_largest_files.clear();
+            self.cached_folders_order.clear();
+            self.cached_extension_stats.clear();
+            return;
+        };
+        let cur_id = self
+            .current_node_id
+            .min((arena.nodes.len().saturating_sub(1)) as u32);
+
+        // 1. Folders sorted order
+        let children = arena.children_of(cur_id);
+        let mut ranked: Vec<(u32, u64)> = children
+            .iter()
+            .copied()
+            .filter_map(|cid| {
+                let cn = arena.nodes.get(cid as usize)?;
+                if cn.is_deleted() {
+                    return None;
+                }
+                Some((cid, cn.effective_size(self.use_logical)))
+            })
+            .collect();
+        if self.use_logical {
+            ranked.sort_unstable_by_key(|&(_, sz)| std::cmp::Reverse(sz));
+        }
+        let mut items: Vec<(usize, u32, u64)> = ranked
+            .into_iter()
+            .enumerate()
+            .map(|(rank, (cid, sz))| (rank, cid, sz))
+            .collect();
+        match self.analyzer_sort {
+            super::AnalyzerSort::Size => {}
+            super::AnalyzerSort::Name => {
+                items.sort_unstable_by(|a, b| {
+                    arena
+                        .node_name(a.1)
+                        .to_lowercase()
+                        .cmp(&arena.node_name(b.1).to_lowercase())
+                });
+            }
+            super::AnalyzerSort::Files => {
+                items.sort_unstable_by_key(|a| {
+                    let n = &arena.nodes[a.1 as usize];
+                    std::cmp::Reverse(if n.is_dir() { n.desc_files } else { 1 })
+                });
+            }
+        }
+        self.cached_folders_order = items;
+
+        // 2. Largest Files (top 500) & Extension stats only when active or on demand
+        if self.analyzer_view_mode == super::AnalyzerViewMode::LargestFiles {
+            self.cached_largest_files = arena.top_largest_files(cur_id, self.use_logical, 500);
+        } else {
+            self.cached_largest_files.clear();
+        }
+        if self.analyzer_view_mode == super::AnalyzerViewMode::FileTypes {
+            self.cached_extension_stats = arena.extension_stats(cur_id, self.use_logical);
+        } else {
+            self.cached_extension_stats.clear();
+        }
+    }
+
     pub(super) fn handle_analyzer_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::StartScan(path) => {
@@ -106,6 +172,7 @@ impl MinCleanApp {
                         self.analyzer_limit = 120;
                         self.analyzer_filter.clear();
                         self.analyzer_selected.clear();
+                        self.refresh_analyzer_caches();
                         self.push_toast(false, is_warn, msg)
                     }
                     Err(e) => {
@@ -125,15 +192,18 @@ impl MinCleanApp {
                 self.analyzer_view_mode = mode;
                 self.analyzer_limit = 120;
                 self.analyzer_selected.clear();
+                self.refresh_analyzer_caches();
                 Task::none()
             }
             Message::ToggleUseLogical => {
                 self.use_logical = !self.use_logical;
                 self.persist_settings();
+                self.refresh_analyzer_caches();
                 Task::none()
             }
             Message::SetAnalyzerSort(sort) => {
                 self.analyzer_sort = sort;
+                self.refresh_analyzer_caches();
                 Task::none()
             }
             Message::LoadMoreAnalyzer => {
@@ -151,6 +221,7 @@ impl MinCleanApp {
                     self.hovered_node_id = None;
                     self.context_node_id = None;
                     self.analyzer_selected.clear();
+                    self.refresh_analyzer_caches();
                 }
                 Task::none()
             }
@@ -162,6 +233,7 @@ impl MinCleanApp {
                             self.analyzer_limit = 120;
                             self.hovered_node_id = None;
                             self.analyzer_selected.clear();
+                            self.refresh_analyzer_caches();
                         }
                     }
                 }
@@ -370,6 +442,61 @@ impl MinCleanApp {
                 }
                 Task::none()
             }
+            Message::ExportAnalyzerReport(is_csv) => {
+                let Some(ar) = self.arena.clone() else {
+                    return Task::none();
+                };
+                let cur_id = self
+                    .current_node_id
+                    .min((ar.nodes.len().saturating_sub(1)) as u32);
+                let default_name = if is_csv {
+                    "minclean_report.csv"
+                } else {
+                    "minclean_report.json"
+                };
+                let filter_name = if is_csv { "CSV" } else { "JSON" };
+                let filter_ext = if is_csv { "csv" } else { "json" };
+
+                Task::perform(
+                    async move {
+                        let Some(handle) = rfd::AsyncFileDialog::new()
+                            .set_file_name(default_name)
+                            .add_filter(filter_name, &[filter_ext])
+                            .save_file()
+                            .await
+                        else {
+                            return Ok((String::new(), 0));
+                        };
+                        let out_path = handle.path().to_path_buf();
+                        let display = out_path.to_string_lossy().into_owned();
+                        tokio::task::spawn_blocking(move || {
+                            let rows = if is_csv {
+                                ar.export_subtree_csv(cur_id, &out_path, None)?
+                            } else {
+                                ar.export_subtree_json(cur_id, &out_path, None)?
+                            };
+                            Ok((display, rows))
+                        })
+                        .await
+                        .map_err(|e| format!("{e}"))?
+                    },
+                    Message::ExportAnalyzerDone,
+                )
+            }
+            Message::ExportAnalyzerDone(res) => match res {
+                Ok((path, _)) if path.is_empty() => Task::none(),
+                Ok((path, rows)) => self.push_toast(
+                    false,
+                    false,
+                    format!(
+                        "{} {} {} → {path}",
+                        self.lang.t("Đã xuất", "Exported"),
+                        crate::i18n::format_count(rows as u64),
+                        self.lang.t("dòng", "rows")
+                    ),
+                ),
+                Err(e) => self.push_toast(true, false, e),
+            },
             _ => Task::none(),
         }
     }

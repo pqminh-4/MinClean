@@ -188,6 +188,16 @@ fn is_app_installation_truly_gone(app: &InstalledAppDto, just_uninstalled: bool)
     just_uninstalled
 }
 
+fn path_eq_ci(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// Returns true when the app's primary installation binaries/folders are already missing on disk
+/// (candidate for Force Uninstall cleanup of an orphaned Apps & Features entry).
+pub fn is_app_orphaned(app: &InstalledAppDto) -> bool {
+    !app.is_store_app && is_app_installation_truly_gone(app, false)
+}
+
 /// Scans filesystem & registry for conservative, confidence-scored leftovers for `app`.
 /// Protects shared vendor directories whenever another installed application shares `app.publisher`.
 pub fn scan_app_leftovers(
@@ -203,7 +213,10 @@ pub fn scan_app_leftovers(
         && other_installed_apps.iter().any(|other| {
             other.id != app.id
                 && !other.publisher.is_empty()
-                && normalize_token(&other.publisher).eq_ignore_ascii_case(&pub_token)
+                && other.publisher.to_lowercase() == pub_token.to_lowercase()
+                || (other.id != app.id
+                    && !other.publisher.is_empty()
+                    && normalize_token(&other.publisher).to_lowercase() == pub_token.to_lowercase())
         });
 
     // 1. Residual InstallLocation (HIGH confidence ONLY if just uninstalled, else Medium review!)
@@ -272,9 +285,9 @@ pub fn scan_app_leftovers(
             .filter(|p| p.exists())
             .collect();
 
-        let app_lower = app_token.to_ascii_lowercase();
+        let app_lower = app_token.to_lowercase();
         let app_compact = compact_alnum(&app_lower);
-        let pub_lower = pub_token.to_ascii_lowercase();
+        let pub_lower = pub_token.to_lowercase();
         let pub_compact = compact_alnum(&pub_lower);
 
         for base in &search_roots {
@@ -284,7 +297,7 @@ pub fn scan_app_leftovers(
                         continue;
                     }
                     let name = e.file_name().to_string_lossy().into_owned();
-                    let nl = name.to_ascii_lowercase();
+                    let nl = name.to_lowercase();
                     let nc = compact_alnum(&nl);
 
                     // 3a. Direct exact app folder: AppData\<AppName>
@@ -292,10 +305,9 @@ pub fn scan_app_leftovers(
                         nl == app_lower || (app_compact.len() >= 5 && nc == app_compact);
                     if exact_app {
                         let p = e.path();
+                        let p_str = p.to_string_lossy();
                         if assert_safe_to_delete(&p).is_ok()
-                            && !items
-                                .iter()
-                                .any(|x| x.path.eq_ignore_ascii_case(&p.to_string_lossy()))
+                            && !items.iter().any(|x| path_eq_ci(&x.path, &p_str))
                         {
                             let (_, bytes) = measure_path(&p);
                             items.push(LeftoverItemDto {
@@ -324,15 +336,14 @@ pub fn scan_app_leftovers(
                                 if !sub.file_type().is_ok_and(|t| t.is_dir()) {
                                     continue;
                                 }
-                                let sn = sub.file_name().to_string_lossy().to_ascii_lowercase();
+                                let sn = sub.file_name().to_string_lossy().to_lowercase();
                                 let snc = compact_alnum(&sn);
                                 if sn == app_lower || (app_compact.len() >= 5 && snc == app_compact)
                                 {
                                     let nested = sub.path();
+                                    let n_str = nested.to_string_lossy();
                                     if assert_safe_to_delete(&nested).is_ok()
-                                        && !items.iter().any(|x| {
-                                            x.path.eq_ignore_ascii_case(&nested.to_string_lossy())
-                                        })
+                                        && !items.iter().any(|x| path_eq_ci(&x.path, &n_str))
                                     {
                                         let (_, bytes) = measure_path(&nested);
                                         items.push(LeftoverItemDto {
@@ -431,19 +442,17 @@ pub fn scan_app_leftovers(
             shortcut_dirs.push(PathBuf::from(pub_dir).join("Desktop"));
         }
 
-        let app_lower = app_token.to_ascii_lowercase();
+        let app_lower = app_token.to_lowercase();
         let target_lnk = format!("{app_lower}.lnk");
         for sdir in shortcut_dirs {
             if let Ok(rd) = fs::read_dir(&sdir) {
                 for e in rd.flatten() {
-                    let fname = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    let fname = e.file_name().to_string_lossy().to_lowercase();
                     let p = e.path();
+                    let p_str = p.to_string_lossy();
                     if fname == target_lnk && assert_safe_to_delete(&p).is_ok() {
                         let (_, sz) = measure_path(&p);
-                        if !items
-                            .iter()
-                            .any(|x| x.path.eq_ignore_ascii_case(&p.to_string_lossy()))
-                        {
+                        if !items.iter().any(|x| path_eq_ci(&x.path, &p_str)) {
                             items.push(LeftoverItemDto {
                                 id: format!("fs:{}", p.display()),
                                 kind: LeftoverKind::File,
@@ -458,9 +467,7 @@ pub fn scan_app_leftovers(
                     } else if fname == app_lower
                         && e.file_type().is_ok_and(|t| t.is_dir())
                         && assert_safe_to_delete(&p).is_ok()
-                        && !items
-                            .iter()
-                            .any(|x| x.path.eq_ignore_ascii_case(&p.to_string_lossy()))
+                        && !items.iter().any(|x| path_eq_ci(&x.path, &p_str))
                     {
                         let (_, sz) = measure_path(&p);
                         items.push(LeftoverItemDto {

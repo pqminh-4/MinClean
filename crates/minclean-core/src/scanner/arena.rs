@@ -1,6 +1,9 @@
+use ahash::AHashMap;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::io::Write;
+use std::path::Path;
 
 pub const FLAG_DIR: u16 = 1 << 0;
 pub const FLAG_HIDDEN: u16 = 1 << 1;
@@ -11,6 +14,42 @@ pub const FLAG_REPARSE: u16 = 1 << 5;
 pub const FLAG_HARDLINK_DUP: u16 = 1 << 6;
 pub const FLAG_DELETED_IN_SESSION: u16 = 1 << 7;
 pub const FLAG_DEV_ARTIFACT: u16 = 1 << 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionStat {
+    pub extension: String,
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub category: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportNodeRow {
+    path: String,
+    name: String,
+    kind: &'static str,
+    allocated_bytes: u64,
+    logical_bytes: u64,
+    files: u32,
+    dirs: u32,
+    modified_ts: i64,
+}
+
+/// Escapes a CSV cell and neutralizes Excel formula injection (`=`, `+`, `-`, `@`, tab/CR).
+fn csv_escape_cell(raw: &str) -> String {
+    let safe = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -335,32 +374,25 @@ impl FileArena {
         out
     }
 
-    /// O(depth) case-insensitive path lookup directly on the arena tree (zero full scans!).
+    /// O(depth) Unicode case-insensitive path lookup directly on the arena tree (zero full scans!).
     pub fn find_node_by_path(&self, target_path: &str) -> Option<u32> {
         let cleaned = target_path
             .trim()
             .replace('/', "\\")
             .trim_end_matches('\\')
-            .to_string();
-        let root_norm = self.root_path.trim_end_matches('\\');
-        if cleaned.eq_ignore_ascii_case(root_norm) {
+            .to_lowercase();
+        let root_norm = self.root_path.trim_end_matches('\\').to_lowercase();
+        if cleaned == root_norm {
             return Some(0);
         }
         let prefix = format!("{root_norm}\\");
-        if cleaned.len() <= prefix.len()
-            || !cleaned
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
-        {
-            return None;
-        }
-        let remainder = &cleaned[prefix.len()..];
+        let remainder = cleaned.strip_prefix(&prefix)?;
         let mut cur = 0u32;
         for seg in remainder.split('\\').filter(|s| !s.is_empty()) {
             let mut next = None;
             for &cid in self.children_of(cur) {
                 if !self.nodes[cid as usize].is_deleted()
-                    && self.node_name(cid).eq_ignore_ascii_case(seg)
+                    && self.node_name(cid).to_lowercase() == seg
                 {
                     next = Some(cid);
                     break;
@@ -369,6 +401,157 @@ impl FileArena {
             cur = next?;
         }
         Some(cur)
+    }
+
+    /// Aggregates disk usage and file counts by file extension inside the `root_id` subtree.
+    pub fn extension_stats(&self, root_id: u32, use_logical: bool) -> Vec<ExtensionStat> {
+        let Some(root) = self.nodes.get(root_id as usize) else {
+            return Vec::new();
+        };
+        if root.is_deleted() {
+            return Vec::new();
+        }
+        let mut map: AHashMap<String, (u64, u64, u8)> = AHashMap::with_capacity(256);
+        let mut stack = vec![root_id];
+        while let Some(u) = stack.pop() {
+            for &cid in self.children_of(u) {
+                let Some(cn) = self.nodes.get(cid as usize) else {
+                    continue;
+                };
+                if cn.is_deleted() {
+                    continue;
+                }
+                if cn.is_dir() {
+                    stack.push(cid);
+                } else {
+                    let sz = cn.effective_size(use_logical);
+                    if !use_logical && (cn.flags & FLAG_HARDLINK_DUP) != 0 {
+                        continue;
+                    }
+                    let name = self.node_name(cid);
+                    let ext = match name.rsplit_once('.') {
+                        Some((stem, e)) if !stem.is_empty() && !e.is_empty() && e.len() <= 16 => {
+                            format!(".{}", e.to_lowercase())
+                        }
+                        _ => "(no ext)".to_string(),
+                    };
+                    let entry = map.entry(ext).or_insert((0, 0, cn.category));
+                    entry.0 = entry.0.saturating_add(1);
+                    entry.1 = entry.1.saturating_add(sz);
+                }
+            }
+        }
+
+        let mut stats: Vec<ExtensionStat> = map
+            .into_iter()
+            .map(
+                |(extension, (file_count, total_bytes, category))| ExtensionStat {
+                    extension,
+                    file_count,
+                    total_bytes,
+                    category,
+                },
+            )
+            .collect();
+        stats.sort_unstable_by(|a, b| {
+            b.total_bytes
+                .cmp(&a.total_bytes)
+                .then_with(|| b.file_count.cmp(&a.file_count))
+                .then_with(|| a.extension.cmp(&b.extension))
+        });
+        stats
+    }
+
+    /// Exports the `root_id` subtree (up to `max_rows` largest entries, or all if `None`) to UTF-8 CSV with BOM.
+    pub fn export_subtree_csv(
+        &self,
+        root_id: u32,
+        out_path: &Path,
+        max_rows: Option<usize>,
+    ) -> Result<usize, String> {
+        let rows = self.collect_export_rows(root_id, max_rows);
+        let mut f = std::fs::File::create(out_path)
+            .map_err(|e| format!("Failed creating CSV export file: {e}"))?;
+        // Write UTF-8 BOM so Excel opens Vietnamese paths cleanly
+        f.write_all(&[0xEF, 0xBB, 0xBF])
+            .map_err(|e| format!("CSV write error: {e}"))?;
+        writeln!(
+            f,
+            "Path,Name,Kind,AllocatedBytes,LogicalBytes,Files,Dirs,ModifiedUnixTs"
+        )
+        .map_err(|e| format!("CSV header write error: {e}"))?;
+
+        for r in &rows {
+            writeln!(
+                f,
+                "{},{},{},{},{},{},{},{}",
+                csv_escape_cell(&r.path),
+                csv_escape_cell(&r.name),
+                r.kind,
+                r.allocated_bytes,
+                r.logical_bytes,
+                r.files,
+                r.dirs,
+                r.modified_ts
+            )
+            .map_err(|e| format!("CSV row write error: {e}"))?;
+        }
+        Ok(rows.len())
+    }
+
+    /// Exports the `root_id` subtree to structured JSON.
+    pub fn export_subtree_json(
+        &self,
+        root_id: u32,
+        out_path: &Path,
+        max_rows: Option<usize>,
+    ) -> Result<usize, String> {
+        let rows = self.collect_export_rows(root_id, max_rows);
+        let count = rows.len();
+        let file = std::fs::File::create(out_path)
+            .map_err(|e| format!("Failed creating JSON export file: {e}"))?;
+        let writer = std::io::BufWriter::new(file);
+        serde_json::to_writer_pretty(writer, &rows)
+            .map_err(|e| format!("JSON export serialization error: {e}"))?;
+        Ok(count)
+    }
+
+    fn collect_export_rows(&self, root_id: u32, max_rows: Option<usize>) -> Vec<ExportNodeRow> {
+        let Some(root) = self.nodes.get(root_id as usize) else {
+            return Vec::new();
+        };
+        if root.is_deleted() {
+            return Vec::new();
+        }
+        let mut rows = Vec::with_capacity(1024);
+        let mut stack = vec![root_id];
+        let limit = max_rows.unwrap_or(200_000);
+        while let Some(u) = stack.pop() {
+            let n = &self.nodes[u as usize];
+            if n.is_deleted() {
+                continue;
+            }
+            rows.push(ExportNodeRow {
+                path: self.full_path(u),
+                name: self.node_name(u).to_string(),
+                kind: if n.is_dir() { "dir" } else { "file" },
+                allocated_bytes: n.effective_size(false),
+                logical_bytes: n.logical_size,
+                files: if n.is_dir() { n.desc_files } else { 1 },
+                dirs: n.desc_dirs,
+                modified_ts: n.modified_ts,
+            });
+            if rows.len() >= limit {
+                break;
+            }
+            if n.is_dir() {
+                let children = self.children_of(u);
+                for &cid in children.iter().rev() {
+                    stack.push(cid);
+                }
+            }
+        }
+        rows
     }
 
     pub fn breadcrumbs(&self, id: u32) -> Vec<BreadcrumbItem> {
@@ -788,12 +971,32 @@ mod tests {
         assert_eq!(arena.nodes[tiny_id as usize].effective_size(false), 512);
         assert_eq!(arena.nodes[vn_dir as usize].allocated_size, 9_000_512);
 
-        // UTF-8 safe case-insensitive lookup must not panic on multibyte chars
+        // UTF-8 safe case-insensitive lookup must work for mixed-case Vietnamese diacritics
         assert_eq!(
             arena.find_node_by_path("D:\\Tài Liệu Dự Án\\ghi_chú.txt"),
             Some(tiny_id)
         );
+        assert_eq!(
+            arena.find_node_by_path("d:\\tài liệu dự án\\GHI_CHÚ.TXT"),
+            Some(tiny_id)
+        );
         assert_eq!(arena.find_node_by_path("D:\\không_tồn_tại"), None);
+
+        // Extension aggregation & CSV/JSON export
+        let exts = arena.extension_stats(0, false);
+        assert_eq!(exts[0].extension, ".iso");
+        assert_eq!(exts[0].total_bytes, 9_000_000);
+        assert_eq!(exts[1].extension, ".mp4");
+        assert_eq!(exts[2].extension, ".txt");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let csv_path = tmp.path().join("report.csv");
+        let json_path = tmp.path().join("report.json");
+        assert!(arena.export_subtree_csv(0, &csv_path, None).unwrap() >= 4);
+        assert!(arena.export_subtree_json(0, &json_path, None).unwrap() >= 4);
+        let csv_raw = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(csv_raw.contains("Tài Liệu Dự Án"));
+        assert_eq!(csv_escape_cell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
 
         // top_largest_files returns descending non-deleted files only
         let top = arena.top_largest_files(0, false, 2);

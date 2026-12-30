@@ -49,13 +49,24 @@ pub struct InstallerState {
     pub light_mode: bool,
     pub screen: InstallerScreen,
     pub hovered: Option<InstallerHit>,
+    pub focused: Option<InstallerHit>,
+    pub auto_launched: bool,
     pub anim_time: f32,
 }
 
 impl InstallerState {
     pub fn refresh_disk_and_uac(&mut self) {
         self.free_space_bytes = win32_ops::query_free_space(&self.opts.install_dir);
-        self.needs_uac = win32_ops::dir_requires_elevation(self.opts.scope, &self.opts.install_dir);
+        let mut need = win32_ops::dir_requires_elevation(self.opts.scope, &self.opts.install_dir);
+        // Switching from an existing All-Users install down to CurrentUser also needs elevation to remove HKLM cleanly
+        if !need && self.opts.scope == InstallScope::CurrentUser {
+            if let Some(prev_hklm) = win32_ops::detect_install_in_scope(InstallScope::AllUsers) {
+                if win32_ops::dir_requires_elevation(prev_hklm.scope, &prev_hklm.install_dir) {
+                    need = true;
+                }
+            }
+        }
+        self.needs_uac = need;
     }
 
     pub fn required_bytes(&self) -> u64 {
@@ -250,7 +261,7 @@ pub fn render_installer(
         if is_busy {
             p.text_muted
         } else if close_hov {
-            p.text_primary
+            p.text_on_cta
         } else {
             p.text_secondary
         },
@@ -434,6 +445,21 @@ pub fn render_installer(
         }
         InstallerScreen::Error(err) => {
             render_error_panel(canvas, assets, st, err, px, pw, h, &mut hits);
+        }
+    }
+
+    // Keyboard Tab focus ring
+    if let Some(foc) = st.focused {
+        if let Some((r, _)) = hits.iter().find(|(_, h)| *h == foc) {
+            canvas.stroke_rounded_rect(
+                r.x - 1.5,
+                r.y - 1.5,
+                r.w + 3.0,
+                r.h + 3.0,
+                10.0,
+                2.0,
+                p.sage_jade,
+            );
         }
     }
 
@@ -1111,7 +1137,14 @@ fn render_installing_panel(
 
     canvas.draw_text(
         assets,
-        l.t("Đang cài đặt MinClean...", "Installing MinClean..."),
+        if stage == InstallStage::ClosingRunning {
+            l.t(
+                "Đang đóng MinClean đang chạy...",
+                "Closing running MinClean...",
+            )
+        } else {
+            l.t("Đang cài đặt MinClean...", "Installing MinClean...")
+        },
         px,
         y,
         18.0,
@@ -1185,7 +1218,7 @@ fn render_installing_panel(
 
     let stage_rank = |s: InstallStage| -> u8 {
         match s {
-            InstallStage::Extracting => 0,
+            InstallStage::ClosingRunning | InstallStage::Extracting => 0,
             InstallStage::WritingFiles => 1,
             InstallStage::RegisteringWindows => 2,
             InstallStage::SyncingSettings => 3,
@@ -1274,10 +1307,17 @@ fn render_done_panel(
     );
     canvas.draw_text_centered(
         assets,
-        l.t(
-            "MinClean đã sẵn sàng sử dụng trên máy của bạn.",
-            "MinClean is ready to launch on your PC.",
-        ),
+        if st.auto_launched {
+            l.t(
+                "MinClean đã được tự động khởi chạy. Bạn có thể đóng trình cài đặt.",
+                "MinClean has been launched automatically. You may close setup now.",
+            )
+        } else {
+            l.t(
+                "MinClean đã sẵn sàng sử dụng trên máy của bạn.",
+                "MinClean is ready to launch on your PC.",
+            )
+        },
         cx,
         202.0,
         12.2,
@@ -1333,72 +1373,105 @@ fn render_done_panel(
         );
     }
 
-    // Footer buttons
+    // Footer buttons (reflect real opts.launch_after behavior)
     let foot_y = h - 54.0;
-    let close_r = UiRect::new(px, foot_y, 96.0, 36.0);
-    let close_hov = st.hovered == Some(InstallerHit::Close);
-    canvas.fill_rounded_rect(
-        close_r.x,
-        close_r.y,
-        close_r.w,
-        close_r.h,
-        9.0,
-        if close_hov {
-            p.bg_card_hover
+    if st.auto_launched {
+        let done_r = UiRect::new(px + pw - 168.0, foot_y, 168.0, 36.0);
+        let done_hov = st.hovered == Some(InstallerHit::Close);
+        let (d_top, d_bot) = if done_hov {
+            (p.sage_jade_hover_top, p.sage_jade_hover_bot)
         } else {
-            p.bg_card
-        },
-    );
-    canvas.stroke_rounded_rect(
-        close_r.x,
-        close_r.y,
-        close_r.w,
-        close_r.h,
-        9.0,
-        1.0,
-        p.border_soft,
-    );
-    canvas.draw_text_centered(
-        assets,
-        l.t("Đóng", "Close"),
-        close_r.x + close_r.w * 0.5,
-        close_r.y + 10.5,
-        12.5,
-        FontKind::SemiBold,
-        p.text_secondary,
-    );
-    hits.push((close_r, InstallerHit::Close));
-
-    let launch_r = UiRect::new(px + pw - 208.0, foot_y, 208.0, 36.0);
-    let launch_hov = st.hovered == Some(InstallerHit::LaunchNow);
-    let (l_top, l_bot) = if launch_hov {
-        (p.sage_jade_hover_top, p.sage_jade_hover_bot)
+            (p.sage_jade, p.sage_jade_deep)
+        };
+        canvas.fill_rounded_rect_vertical_gradient(
+            done_r.x, done_r.y, done_r.w, done_r.h, 9.0, d_top, d_bot,
+        );
+        canvas.stroke_rounded_rect(
+            done_r.x,
+            done_r.y,
+            done_r.w,
+            done_r.h,
+            9.0,
+            1.0,
+            [255, 255, 255, 48],
+        );
+        canvas.draw_top_specular_hairline(done_r.x, done_r.y, done_r.w, 9.0, p.specular_top);
+        canvas.draw_text_centered(
+            assets,
+            l.t("Hoàn tất & Đóng", "Finish & Close"),
+            done_r.x + done_r.w * 0.5,
+            done_r.y + 10.5,
+            13.0,
+            FontKind::SemiBold,
+            p.text_on_cta,
+        );
+        hits.push((done_r, InstallerHit::Close));
     } else {
-        (p.sage_jade, p.sage_jade_deep)
-    };
-    canvas.fill_rounded_rect_vertical_gradient(
-        launch_r.x, launch_r.y, launch_r.w, launch_r.h, 9.0, l_top, l_bot,
-    );
-    canvas.stroke_rounded_rect(
-        launch_r.x,
-        launch_r.y,
-        launch_r.w,
-        launch_r.h,
-        9.0,
-        1.0,
-        [255, 255, 255, 48],
-    );
-    canvas.draw_top_specular_hairline(launch_r.x, launch_r.y, launch_r.w, 9.0, p.specular_top);
-    canvas.draw_text_centered(
-        assets,
-        l.t("Mở MinClean ngay →", "Launch MinClean →"),
-        launch_r.x + launch_r.w * 0.5,
-        launch_r.y + 10.5,
-        13.0,
-        FontKind::SemiBold,
-        p.text_on_cta,
-    );
-    hits.push((launch_r, InstallerHit::LaunchNow));
+        let close_r = UiRect::new(px, foot_y, 112.0, 36.0);
+        let close_hov = st.hovered == Some(InstallerHit::Close);
+        canvas.fill_rounded_rect(
+            close_r.x,
+            close_r.y,
+            close_r.w,
+            close_r.h,
+            9.0,
+            if close_hov {
+                p.bg_card_hover
+            } else {
+                p.bg_card
+            },
+        );
+        canvas.stroke_rounded_rect(
+            close_r.x,
+            close_r.y,
+            close_r.w,
+            close_r.h,
+            9.0,
+            1.0,
+            p.border_soft,
+        );
+        canvas.draw_text_centered(
+            assets,
+            l.t("Đóng", "Close"),
+            close_r.x + close_r.w * 0.5,
+            close_r.y + 10.5,
+            12.5,
+            FontKind::SemiBold,
+            p.text_secondary,
+        );
+        hits.push((close_r, InstallerHit::Close));
+
+        let launch_r = UiRect::new(px + pw - 208.0, foot_y, 208.0, 36.0);
+        let launch_hov = st.hovered == Some(InstallerHit::LaunchNow);
+        let (l_top, l_bot) = if launch_hov {
+            (p.sage_jade_hover_top, p.sage_jade_hover_bot)
+        } else {
+            (p.sage_jade, p.sage_jade_deep)
+        };
+        canvas.fill_rounded_rect_vertical_gradient(
+            launch_r.x, launch_r.y, launch_r.w, launch_r.h, 9.0, l_top, l_bot,
+        );
+        canvas.stroke_rounded_rect(
+            launch_r.x,
+            launch_r.y,
+            launch_r.w,
+            launch_r.h,
+            9.0,
+            1.0,
+            [255, 255, 255, 48],
+        );
+        canvas.draw_top_specular_hairline(launch_r.x, launch_r.y, launch_r.w, 9.0, p.specular_top);
+        canvas.draw_text_centered(
+            assets,
+            l.t("Mở MinClean ngay →", "Launch MinClean →"),
+            launch_r.x + launch_r.w * 0.5,
+            launch_r.y + 10.5,
+            13.0,
+            FontKind::SemiBold,
+            p.text_on_cta,
+        );
+        hits.push((launch_r, InstallerHit::LaunchNow));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

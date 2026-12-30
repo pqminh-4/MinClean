@@ -462,24 +462,15 @@ fn filter_effective_names(names: &[FileNameEntry]) -> Vec<&FileNameEntry> {
     }
 }
 
-/// Builds a compact `FileArena` from parsed MFT records (merges extension records & links parents in O(N)).
-fn assemble_arena_from_records(
+/// Builds a compact `FileArena` from pre-indexed base MFT records and extension records
+/// without holding a duplicate flat `parsed_records` vector in memory (cuts peak RAM ~50%).
+fn assemble_arena_from_indexed(
     drive_root: &str,
-    records: Vec<ParsedMftRecord>,
-    max_record_index: usize,
+    mut base_records: Vec<Option<ParsedMftRecord>>,
+    extensions: Vec<ParsedMftRecord>,
     elapsed_ms: u64,
 ) -> FileArena {
-    let mut base_records: Vec<Option<ParsedMftRecord>> = vec![None; max_record_index + 1];
-    let mut extensions: Vec<ParsedMftRecord> = Vec::new();
-
-    for rec in records {
-        if rec.is_extension {
-            extensions.push(rec);
-        } else if (rec.record_index as usize) < base_records.len() {
-            let idx = rec.record_index as usize;
-            base_records[idx] = Some(rec);
-        }
-    }
+    let max_record_index = base_records.len().saturating_sub(1);
 
     for ext in extensions {
         let base_idx = ext.base_record_index as usize;
@@ -880,7 +871,9 @@ where
     }
 
     let est_total_records = (mft_valid_bytes / record_size as u64) as usize;
-    let mut parsed_records: Vec<ParsedMftRecord> = Vec::with_capacity(est_total_records / 2);
+    let mut base_records: Vec<Option<ParsedMftRecord>> = vec![None; est_total_records + 1];
+    let mut extensions: Vec<ParsedMftRecord> = Vec::with_capacity(est_total_records / 64);
+    let mut parsed_count: u64 = 0;
 
     let chunk_size =
         (((4 * 1024 * 1024) / bytes_per_cluster as usize).max(1)) * (bytes_per_cluster as usize);
@@ -928,7 +921,18 @@ where
                 .filter_map(|(i, rec_slice)| parse_mft_record(base_idx + i as u64, rec_slice))
                 .collect();
 
-            parsed_records.extend(chunk_parsed);
+            parsed_count += chunk_parsed.len() as u64;
+            for rec in chunk_parsed {
+                if rec.is_extension {
+                    extensions.push(rec);
+                } else {
+                    let idx = rec.record_index as usize;
+                    if idx >= base_records.len() {
+                        base_records.resize_with(idx + 1, || None);
+                    }
+                    base_records[idx] = Some(rec);
+                }
+            }
 
             let bytes_consumed = (recs_in_chunk * record_size) as u64;
             current_record_idx += recs_in_chunk as u64;
@@ -942,7 +946,7 @@ where
                     scan_mode: ScanMode::NtfsMft,
                     phase: "reading_mft".to_string(),
                     percent: pct,
-                    files_scanned: parsed_records.len() as u64,
+                    files_scanned: parsed_count,
                     bytes_scanned: mft_bytes_processed,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                 });
@@ -959,17 +963,16 @@ where
         scan_mode: ScanMode::NtfsMft,
         phase: "building_tree".to_string(),
         percent: 88.0,
-        files_scanned: parsed_records.len() as u64,
+        files_scanned: parsed_count,
         bytes_scanned: mft_bytes_processed,
         elapsed_ms: started.elapsed().as_millis() as u64,
     });
 
-    let max_idx = current_record_idx.max(est_total_records as u64) as usize;
     let drive_root = format!("{clean_letter}\\");
-    let mut final_arena = assemble_arena_from_records(
+    let mut final_arena = assemble_arena_from_indexed(
         &drive_root,
-        parsed_records,
-        max_idx,
+        base_records,
+        extensions,
         started.elapsed().as_millis() as u64,
     );
     final_arena.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1001,6 +1004,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assemble_arena_from_records(
+        drive_root: &str,
+        records: Vec<ParsedMftRecord>,
+        max_record_index: usize,
+        elapsed_ms: u64,
+    ) -> FileArena {
+        let mut base_records: Vec<Option<ParsedMftRecord>> = vec![None; max_record_index + 1];
+        let mut extensions = Vec::new();
+        for rec in records {
+            if rec.is_extension {
+                extensions.push(rec);
+            } else if (rec.record_index as usize) < base_records.len() {
+                let idx = rec.record_index as usize;
+                base_records[idx] = Some(rec);
+            }
+        }
+        assemble_arena_from_indexed(drive_root, base_records, extensions, elapsed_ms)
+    }
 
     /// Synthesizes a valid 1024-byte NTFS MFT record with USA fixup applied at 510 & 1022.
     #[allow(clippy::too_many_arguments)]
